@@ -459,13 +459,9 @@ KGL_RESULT stageHttpManageLogin(KHttpRequest* rq) {
 	rq->auth->set_auth_header(AUTH_HEADER_WEB);
 	const char path_split_str[2] = { PATH_SPLIT_CHAR,0 };
 	KAutoBuffer buffer(rq->sink->pool);
-	buffer << "<html><body>Please set the admin user and password in the file: <font color='red'>"
+	buffer << "<html><body>401 Unauthorized. Please configure the admin user and password in "
 		<< "kangle_installed_path" << path_split_str << "etc" << path_split_str
-		<< "config.xml</font> like this:"
-		"<font color=red><pre>"
-		"&lt;admin user='admin' password='kangle' admin_ips='127.0.0.1|*'/&gt;"
-		"</pre></font>\n"
-		"The default admin user is admin, password is kangle</body></html>";
+		<< "config.xml</body></html>";
 	return send_auth2(rq, &buffer);
 }
 /* Browsers resend cached admin credentials on any request to the admin port,
