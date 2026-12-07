@@ -61,8 +61,17 @@ jobs:
       uses: actions/setup-node@v4
       with:
         node-version: '22'
+    - name: prepare
+      run: |
+        sudo apt-get update
+        sudo apt-get -y install gcc g++ liburing-dev libjemalloc-dev libz-dev libpcre3-dev libbrotli-dev libssl-dev cmake libsqlite3-dev python3-venv python3-yaml openssl
+        python3 -m venv "$RUNNER_TEMP/kangle-test-venv"
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -m pip install 'h2>=3.2,<5'
+    - name: submodule
+      run: git submodule update --init --recursive
     - name: standalone safety regressions
       run: |
+        python3 -B test/ci_dependency_order_regression.py
         python3 test/bootstrap_credentials_regression.py
         python3 test/kfile_log_regression.py
         python3 test/manage_security_regression.py
@@ -77,14 +86,6 @@ jobs:
         python3 test/whm_request_regression.py
         g++ -std=c++11 -Wall -Wextra -Werror test/dav_put_file_regression.cpp -o /tmp/dav_put_file_regression
         /tmp/dav_put_file_regression
-    - name: prepare
-      run: |
-        sudo apt-get update
-        sudo apt-get -y install g++ liburing-dev libjemalloc-dev libz-dev libpcre3-dev libbrotli-dev libssl-dev cmake libsqlite3-dev python3-venv openssl
-        python3 -m venv "$RUNNER_TEMP/kangle-test-venv"
-        "$RUNNER_TEMP/kangle-test-venv/bin/python" -m pip install 'h2>=3.2,<5'
-    - name: submodule
-      run: git submodule update --init --recursive
     - name: cmake
       run: cmake -S . -B build -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
     - name: make
