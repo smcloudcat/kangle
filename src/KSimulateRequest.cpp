@@ -271,9 +271,16 @@ int WINAPI async_download_body_hook(void *arg, const char *data, int len)
 			KStringBuf filename;
 			filename << dw->save_file << ASYNC_DOWNLOAD_TMP_EXT;
 			if (ret==KGL_OK && len == 1 && (dw->code==200 || dw->code==206)) {
-				unlink(dw->save_file.c_str());
-				if (0 != rename(filename.c_str(), dw->save_file.c_str())) {
+				// Same-directory atomic replacement, as in KExtendProgram/DAV PUT.
+				// Never remove the old download before publication succeeds.
+#ifdef _WIN32
+				bool replaced = MoveFileExA(filename.c_str(), dw->save_file.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+#else
+				bool replaced = rename(filename.c_str(), dw->save_file.c_str()) == 0;
+#endif
+				if (!replaced) {
 					dw->code += 2000;
+					unlink(filename.c_str());
 				}
 			} else {
 				unlink(filename.c_str());

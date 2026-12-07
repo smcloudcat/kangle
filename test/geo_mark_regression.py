@@ -331,6 +331,39 @@ def run(binary):
         wait_for(port, '172.20.1.1', 'P', 'concatenated gzip members are decoded and loaded')
         with open(downloaded, 'rb') as f:
             assert f.read() == b'*P\n172.16.0.0/12\n', 'concatenated gzip saved wrong bytes'
+        if os.name == 'nt':
+            # A real Windows file handle, not a mock: allow reads/writes but
+            # deny DELETE sharing, so the complete download cannot replace it.
+            # No permission changes, copy-overwrite, or production fault hook.
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD,
+                wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                wintypes.DWORD, wintypes.HANDLE)
+            kernel.CreateFileW.restype = wintypes.HANDLE
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.CreateFileW(downloaded, 0x80000000, 3, None, 3, 0, None)
+            assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+            try:
+                GeoOrigin.body = gzip.compress(b'*Q\n172.16.0.0/12\n')
+                hits = GeoOrigin.hits
+                wait_hits(hits + 2, 'forced atomic replacement failures')
+                check_cases(port, [('172.20.1.1', 'P')], 'replace failure keeps old loaded data')
+                with open(downloaded, 'rb') as f:
+                    assert f.read() == b'*P\n172.16.0.0/12\n', 'replace failure lost old file'
+                deadline = time.time() + 2
+                while os.path.exists(downloaded + '.tmp') and time.time() < deadline:
+                    time.sleep(.01)
+                assert not os.path.exists(downloaded + '.tmp'), 'replace failure leaked completed .tmp'
+                print('PASS: OS-rejected atomic replace preserves old bytes and cleans .tmp', flush=True)
+            finally:
+                kernel.CloseHandle(handle)
+            wait_for(port, '172.20.1.1', 'Q', 'complete download replaces old file after lock release')
+            with open(downloaded, 'rb') as f:
+                assert f.read() == b'*Q\n172.16.0.0/12\n', 'successful atomic replace saved wrong bytes'
+        else:
+            print('SKIP: deny-delete-sharing replace-failure injection is Windows-only', flush=True)
         print('geo mark regression passed', flush=True)
     except Exception:
         try:
