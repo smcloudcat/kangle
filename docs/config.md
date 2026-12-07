@@ -231,7 +231,7 @@ kangle 支持内存缓存、可选磁盘缓存和大对象分片缓存。
 
 不要在生产配置中保留示例密码，也不要用 `*` 放开管理来源。
 
-管理端口对携带 `Sec-Fetch-Site` 的请求仅接受 `same-origin`（拒绝 `same-site`、`cross-site`、`none` 和未知值）；存在 `Origin` 时优先验证它，否则验证 `Referer`，完整比较 HTTP/HTTPS 协议、主机名和端口，且不会因 Fetch Metadata 声明同源而跳过来源验证。唯一例外是对首页 `/` 的 GET（仅框架入口），以便外部面板中的“进入管理后台”链接可用，其后的管理页面与动作必须同源。原生管理写路由及写命令要求 POST，WHM 按最终目标成员及参数检查 POST；内建页面和控制台已同步迁移。无这些来源头的 CLI/API 客户端仍须正常 HTTP 认证并遵守 POST 要求。显式回环免密仍不免除浏览器同源检查。本轮是纵深防护，不是完整 CSRF 消除：无来源头旧浏览器、DNS rebinding 等风险仍需通过 CSRF token 和可信 Host 限制共同解决。直接从地址栏打开非首页管理动作（`Sec-Fetch-Site: none`）将被拒绝，应先打开首页再操作。
+管理端口对携带 `Sec-Fetch-Site` 的请求仅接受 `same-origin`（拒绝 `same-site`、`cross-site`、`none` 和未知值）；存在 `Origin` 时优先验证它，否则验证 `Referer`，完整比较 HTTP/HTTPS 协议、主机名和端口，来源头与 Fetch Metadata 冲突时仍按来源头拒绝。若 `Origin` 与 `Referer` 都缺失，则只剩 `Sec-Fetch-Site: same-origin` 或正常的 HTTP 认证作为判断依据，因此无来源头客户端的安全性取决于凭据保护。唯一例外是对首页 `/` 的 GET（仅框架入口），以便外部面板中的“进入管理后台”链接可用，其后的管理页面与动作必须同源。原生管理已列出的写路由及 `/command` 写命令要求 POST，未知命令默认 POST；WHM 按最终目标成员及参数检查 POST；内建页面和控制台已同步迁移。无这些来源头的 CLI/API 客户端仍须正常 HTTP 认证并遵守 POST 要求。显式回环免密仍不免除浏览器同源检查。本轮是纵深防护，不是完整 CSRF 消除：无来源头旧浏览器、DNS rebinding 等风险仍需通过 CSRF token 和可信 Host 限制共同解决。直接从地址栏打开非首页管理动作（`Sec-Fetch-Site: none`）将被拒绝，应先打开首页再操作。
 
 ### `log`
 
