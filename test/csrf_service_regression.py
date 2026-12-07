@@ -19,13 +19,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlencode
 from runtime_fixture import copy_server, stop_server
 
 if sys.flags.optimize:
     raise SystemExit('CSRF service regression refuses optimized Python (-O/PYTHONOPTIMIZE)')
 
 
-def request(port, method, path, host, headers=None):
+def request(port, method, path, host, headers=None, body=None):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
     try:
         conn.putrequest(method, path, skip_host=True)
@@ -33,7 +34,9 @@ def request(port, method, path, host, headers=None):
         conn.putheader('Connection', 'close')
         for key, value in (headers or {}).items():
             conn.putheader(key, value)
-        conn.endheaders()
+        if body is not None:
+            conn.putheader('Content-Length', str(len(body)))
+        conn.endheaders(body)
         response = conn.getresponse()
         body = response.read()
         return response.status, body, dict((k.lower(), v) for k, v in response.getheaders())
@@ -55,7 +58,7 @@ def main():
         user, password = 'csrf_probe', secrets.token_hex(24)
         credential = 'Basic ' + base64.b64encode(
             (user + ':' + password).encode('ascii')).decode('ascii')
-        config = '''<config><worker_thread>2</worker_thread>
+        config = '''<config><worker_thread>2</worker_thread><auth_delay>0</auth_delay>
 <listen ip="127.0.0.1" port="%d" type="manage"/>
 <admin user="%s" password="%s" auth_type="basic" admin_ips="~127.0.0.1"/>
 <cache default="0" memory="0" disk="0"/>
@@ -129,6 +132,45 @@ def main():
             expect(status == 403, 'cross-site POST: %d' % status)
             expect('x-kangle-csrf-rejected' not in response_headers,
                    'cross-site/business denial must not advertise safe token retry')
+            # Exercise the real native configuration update, not a process restart.
+            # The same master key must remain on disk while the credential binding
+            # rejects a previously valid token in this already-running service.
+            master_key = secret.read_bytes()
+            replacement = secrets.token_hex(24)
+            payload = urlencode({'item': '6', 'user': user, 'password': replacement,
+                                 'auth_type': 'basic', 'crypt': 'plain',
+                                 'admin_ips': '~127.0.0.1'}).encode('ascii')
+            status, _, _ = request(port, 'POST', '/configsubmit', authority,
+                                  {'Origin': origin, 'Authorization': credential,
+                                   'Content-Type': 'application/x-www-form-urlencoded'},
+                                  payload)
+            expect(status in (302, 303), 'credential update redirect: %d' % status)
+            expect(secret.read_bytes() == master_key, 'credential update must not rotate master key')
+            old_credential = credential
+            credential = 'Basic ' + base64.b64encode(
+                (user + ':' + replacement).encode('ascii')).decode('ascii')
+            # A non-loopback Host bypasses the loopback passwordless shortcut.
+            auth_authority = 'csrf-auth.invalid:%d' % port
+            status, _, _ = request(port, 'GET', '/config', auth_authority,
+                                   {'Authorization': old_credential})
+            expect(status == 401, 'old password must no longer authenticate')
+            status, _, _ = request(port, 'GET', '/config', auth_authority,
+                                   {'Authorization': credential})
+            expect(status == 200, 'new password must authenticate')
+            status, _, response_headers = request(port, 'POST', whm, authority,
+                                {'Origin': origin, 'Authorization': credential,
+                                 'X-CSRF-Token': token})
+            expect(status == 403 and response_headers.get('x-kangle-csrf-rejected') == '1',
+                   'previous credential token must fail before dispatch')
+            status, body, _ = request(port, 'GET', '/csrf_token', authority,
+                                     {'Authorization': credential})
+            expect(status == 200, 'token issuance after credential update')
+            fresh_token = json.loads(body.decode('utf-8'))['token']
+            status, _, response_headers = request(port, 'POST', whm, authority,
+                                {'Origin': origin, 'Authorization': credential,
+                                 'X-CSRF-Token': fresh_token})
+            expect(status != 403 and 'x-kangle-csrf-rejected' not in response_headers,
+                   'fresh credential-bound token must pass dispatch gate')
             print('CSRF service regression: PASS (%d real HTTP checks)' % checks)
         finally:
             if proc is not None:
