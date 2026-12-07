@@ -8,6 +8,24 @@ on:
     branches: [ "main" ]
 
 jobs:
+  console:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: npm
+        cache-dependency-path: console/package-lock.json
+    - name: install locked frontend dependencies
+      run: npm --prefix console ci --no-audit --no-fund
+    - name: frontend type checks and component regressions
+      run: |
+        npm --prefix console run type-check -- --force
+        npm --prefix console test
+    - name: isolated production frontend build
+      run: npm --prefix console run build-only -- --outDir ../build/console
+
   build:
 
     runs-on: ubuntu-latest
