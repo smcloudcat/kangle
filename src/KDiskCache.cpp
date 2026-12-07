@@ -1,8 +1,3 @@
-#ifdef _WIN32
-#ifndef _CRT_RAND_S
-#define _CRT_RAND_S
-#endif
-#endif
 #include <string.h>
 #include <stdlib.h>
 #include <string>
@@ -13,6 +8,9 @@
 #endif
 
 #include "KDiskCache.h"
+#ifdef _WIN32
+#include "KBootstrapCredentials.h"
+#endif
 #include "do_config.h"
 #include "directory.h"
 #include "cache.h"
@@ -326,7 +324,7 @@ static bool publish_scan_checkpoint(const char* path, const unsigned char* data)
 	std::string tmp(path);
 #ifdef _WIN32
 	unsigned int nonce[4];
-	for (int i = 0; i < 4; ++i) if (rand_s(&nonce[i]) != 0) return false;
+	if (!kbootstrap::random_bytes((unsigned char*)nonce, sizeof(nonce))) return false;
 	char suffix[48];
 	snprintf(suffix, sizeof(suffix), ".%08x%08x%08x%08x.tmp", nonce[0], nonce[1], nonce[2], nonce[3]);
 	tmp += suffix;
@@ -376,6 +374,16 @@ bool load_index_scan_state()
 	if (!ok || !decode_scan_checkpoint(data, len, file)) return false;
 	index_scan_state.load_from(file); // startup only, before scanner admission
 	return true;
+}
+// Startup only: rejected/missing/legacy checkpoints must schedule a full scan,
+// not inherit reset()'s idle need=0. Admission still obeys disk availability and
+// the configured work window; this does not clear an index dirty marker.
+static void initialize_index_scan_state()
+{
+	index_scan_state.reset();
+	if (!load_index_scan_state()) {
+		index_scan_state.need_index_progress.store(1);
+	}
 }
 int get_index_scan_progress()
 {
@@ -694,13 +702,13 @@ void recreate_index(time_t start_time)
 }
 void init_disk_cache(bool firstTime)
 {
+	(void)firstTime;
 	//printf("sizeof(KHttpObjectFileHeader)=%d\n", sizeof(KHttpObjectFileHeader));
 #ifdef ENABLE_SQLITE_DISK_INDEX
 	if (dci) {
 		return;
 	}
-	index_scan_state.reset();
-	load_index_scan_state();
+	initialize_index_scan_state();
 	dci = new KSqliteDiskCacheIndex;
 	auto file_name = getCacheIndexFile();
 	KStringBuf sqliteIndex;
@@ -739,8 +747,7 @@ void init_disk_cache(bool firstTime)
 		}
 	}
 #else
-	index_scan_state.reset();
-	load_index_scan_state();
+	initialize_index_scan_state();
 	m_thread.start(NULL, load_cache_index);
 #endif
 }
