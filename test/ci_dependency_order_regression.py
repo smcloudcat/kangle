@@ -5,10 +5,16 @@ This checks workflow contracts and local prerequisites, not a full CI run.
 """
 from copy import deepcopy
 from pathlib import Path
+import os
 import shlex
 import shutil
 import sqlite3
+import subprocess
+import sys
 import unittest
+
+if sys.flags.optimize:
+    raise SystemExit('CI dependency contracts require assertions; disable -O/-OO and PYTHONOPTIMIZE')
 
 import yaml
 
@@ -91,6 +97,22 @@ class DependencyOrder(unittest.TestCase):
                     standalone['run'] = standalone['run'].replace('test/async_download_regression.py', 'removed.py')
                 with self.assertRaises(AssertionError):
                     validate(workflow)
+
+    def test_optimized_python_rejected(self):
+        for flag, optimize in (('-O', None), ('-OO', None), (None, '1'), (None, '2')):
+            with self.subTest(flag=flag, PYTHONOPTIMIZE=optimize):
+                env = os.environ.copy()
+                env.pop('PYTHONOPTIMIZE', None)
+                if optimize:
+                    env['PYTHONOPTIMIZE'] = optimize
+                command = [sys.executable, '-B']
+                if flag:
+                    command.append(flag)
+                result = subprocess.run(command + [str(Path(__file__).resolve())], env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('CI dependency contracts require assertions', result.stderr)
+                self.assertNotIn('Ran ', result.stderr)
 
     def test_local_prerequisites(self):
         for command in ('gcc', 'g++', 'node'):
