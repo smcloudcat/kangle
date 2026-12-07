@@ -70,6 +70,7 @@ jobs:
         python3 test/cache_move_regression.py
         python3 test/log_rotate_regression.py
         python3 test/disk_index_failure_regression.py
+        python3 -B test/async_download_regression.py
         python3 module/whm/trust_boundary_regression.py
         python3 test/whm_request_regression.py
         g++ -std=c++11 -Wall -Wextra -Werror test/dav_put_file_regression.cpp -o /tmp/dav_put_file_regression
