@@ -57,12 +57,44 @@ struct KHttpObjectFileHeader
 	KHttpObjectBodyData body;
 };
 #pragma pack(pop)
-struct index_scan_state_t
+/* On-disk layout of index.scan. It is written as a plain snapshot so that a
+ * concurrent reader never observes a torn mix of checkpoint fields. */
+struct index_scan_state_file_t
 {
 	int first_index;
 	int second_index;
 	int need_index_progress;
-	time_t last_scan_time;
+	long long last_scan_time;
+};
+struct index_scan_state_t
+{
+	std::atomic<int> first_index;
+	std::atomic<int> second_index;
+	std::atomic<int> need_index_progress;
+	std::atomic<long long> last_scan_time;
+	index_scan_state_t() : first_index(0), second_index(0),
+		need_index_progress(0), last_scan_time(0) {}
+	void reset()
+	{
+		first_index.store(0);
+		second_index.store(0);
+		need_index_progress.store(0);
+		last_scan_time.store(0);
+	}
+	void load_from(const index_scan_state_file_t& file)
+	{
+		first_index.store(file.first_index);
+		second_index.store(file.second_index);
+		need_index_progress.store(file.need_index_progress);
+		last_scan_time.store(file.last_scan_time);
+	}
+	void store_to(index_scan_state_file_t& file) const
+	{
+		file.first_index = first_index.load();
+		file.second_index = second_index.load();
+		file.need_index_progress = need_index_progress.load();
+		file.last_scan_time = last_scan_time.load();
+	}
 };
 inline bool is_valide_dc_head_size(unsigned head_size)
 {

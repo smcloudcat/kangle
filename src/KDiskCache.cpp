@@ -261,8 +261,10 @@ bool save_index_scan_state()
 	if (!fp.open(s.c_str(), fileWrite)) {
 		return false;
 	}
+	index_scan_state_file_t snapshot;
+	index_scan_state.store_to(snapshot);
 	bool result = true;
-	if (sizeof(index_scan_state_t) != fp.write((char*)&index_scan_state, sizeof(index_scan_state_t))) {
+	if (sizeof(snapshot) != fp.write((char*)&snapshot, sizeof(snapshot))) {
 		result = false;
 	}
 	fp.close();
@@ -276,16 +278,23 @@ bool load_index_scan_state()
 	if (!fp.open(s.c_str(), fileRead)) {
 		return false;
 	}
-	bool result = true;
-	if (sizeof(index_scan_state_t) != fp.read((char*)&index_scan_state, sizeof(index_scan_state_t))) {
-		result = false;
-	}
+	index_scan_state_file_t file;
+	bool result = sizeof(file) == fp.read((char*)&file, sizeof(file));
 	fp.close();
-	return result;
+	if (!result) {
+		return false;
+	}
+	// A corrupt or truncated checkpoint must not seed an out-of-range scan.
+	if (file.first_index < 0 || file.first_index > CACHE_DIR_MASK1 ||
+		file.second_index < 0 || file.second_index > CACHE_DIR_MASK2) {
+		return false;
+	}
+	index_scan_state.load_from(file);
+	return true;
 }
 int get_index_scan_progress()
 {
-	return (index_scan_state.first_index * 100) / CACHE_DIR_MASK1;
+	return (index_scan_state.first_index.load() * 100) / CACHE_DIR_MASK1;
 }
 bool saveCacheIndex(bool close_index)
 {
@@ -516,25 +525,28 @@ void recreate_index_dir(const char* cache_dir)
 	list_dir(cache_dir, create_file_index, (void*)cache_dir);
 	clean_disk_orphan_files(cache_dir);
 }
-bool recreate_index(const char* path, int& first_dir_index, int& second_dir_index, KTimeMatch* tm = NULL)
+/* The scan cursor lives in one shared atomic state, so every checkpoint save
+ * publishes exactly the cursor this loop has reached. Passing the cursor by
+ * reference would let the checkpoint write a stale value owned by the caller. */
+bool recreate_index(const char* path, KTimeMatch* tm = NULL)
 {
 	KStringBuf s;
-	int first = first_dir_index;
-	int second = second_dir_index;
+	int first = index_scan_state.first_index.load();
+	int second = index_scan_state.second_index.load();
 	for (;;) {
 		// Consume a restart request before publishing any further checkpoint, so
 		// a rescan issued during this scan cannot be lost to the next save.
 		if (cache.take_scan_restart()) {
 			first = 0;
 			second = 0;
-			first_dir_index = 0;
-			second_dir_index = 0;
+			index_scan_state.first_index.store(first);
+			index_scan_state.second_index.store(second);
 			save_index_scan_state();
 			continue;
 		}
 		if (first > CACHE_DIR_MASK1) {
-			first_dir_index = first;
-			second_dir_index = second;
+			index_scan_state.first_index.store(first);
+			index_scan_state.second_index.store(second);
 			return true;
 		}
 		if (second > CACHE_DIR_MASK2) {
@@ -543,8 +555,8 @@ bool recreate_index(const char* path, int& first_dir_index, int& second_dir_inde
 			continue;
 		}
 		if (cache.is_disk_terminal() || (tm && !tm->checkTime(time(NULL)))) {
-			first_dir_index = first;
-			second_dir_index = second;
+			index_scan_state.first_index.store(first);
+			index_scan_state.second_index.store(second);
 			return false;
 		}
 		s << path;
@@ -554,12 +566,12 @@ bool recreate_index(const char* path, int& first_dir_index, int& second_dir_inde
 		recreate_index_dir(s.c_str());
 		s.clear();
 		if (cache.is_disk_terminal()) {
-			first_dir_index = first;
-			second_dir_index = second;
+			index_scan_state.first_index.store(first);
+			index_scan_state.second_index.store(second);
 			return false;
 		}
-		first_dir_index = first;
-		second_dir_index = second;
+		index_scan_state.first_index.store(first);
+		index_scan_state.second_index.store(second);
 		save_index_scan_state();
 		second++;
 	}
@@ -585,9 +597,11 @@ void recreate_index(time_t start_time)
 	}
 	KStringBuf s;
 	load_count = 0;
-	int i = 0;
-	int j = 0;
-	if (recreate_index(path.c_str(), i, j, NULL)) {
+	// A full rebuild starts at the first directory; the shared cursor is the
+	// only checkpoint source, so reset it before the loop takes ownership.
+	index_scan_state.first_index.store(0);
+	index_scan_state.second_index.store(0);
+	if (recreate_index(path.c_str(), NULL)) {
 		klog(KLOG_ERR, "create index done. total find %d object.\n", load_count);
 	} else {
 		klog(KLOG_ERR, "create index cancelled. total find %d object.\n", load_count);
@@ -601,7 +615,7 @@ void init_disk_cache(bool firstTime)
 	if (dci) {
 		return;
 	}
-	memset(&index_scan_state, 0, sizeof(index_scan_state));
+	index_scan_state.reset();
 	load_index_scan_state();
 	dci = new KSqliteDiskCacheIndex;
 	auto file_name = getCacheIndexFile();
@@ -641,7 +655,7 @@ void init_disk_cache(bool firstTime)
 		}
 	}
 #else
-	memset(&index_scan_state, 0, sizeof(index_scan_state));
+	index_scan_state.reset();
 	load_index_scan_state();
 	m_thread.start(NULL, load_cache_index);
 #endif
@@ -668,10 +682,10 @@ KTHREAD_FUNCTION scan_disk_cache_thread(void* param)
 		path += "cache";
 		path += PATH_SPLIT_CHAR;
 	}
-	if (recreate_index(path.c_str(), index_scan_state.first_index, index_scan_state.second_index, &conf.diskWorkTime) &&
+	if (recreate_index(path.c_str(), &conf.diskWorkTime) &&
 		!cache.is_disk_terminal()) {
-		index_scan_state.need_index_progress = 0;
-		index_scan_state.last_scan_time = time(NULL);
+		index_scan_state.need_index_progress.store(0);
+		index_scan_state.last_scan_time.store((long long)time(NULL));
 		save_index_scan_state();
 	}
 	index_progress = false;
@@ -687,7 +701,7 @@ void scan_disk_cache()
 		return;
 	}
 	// Read scanner-owned state only after admission, not in a check/set gap.
-	if (!index_scan_state.need_index_progress ||
+	if (!index_scan_state.need_index_progress.load() ||
 		!conf.diskWorkTime.checkTime(time(NULL))) {
 		index_progress = false;
 		return;
@@ -707,9 +721,9 @@ void rescan_disk_cache()
 		cache.request_scan_restart();
 		return;
 	}
-	index_scan_state.first_index = 0;
-	index_scan_state.second_index = 0;
-	index_scan_state.need_index_progress = 1;
+	index_scan_state.first_index.store(0);
+	index_scan_state.second_index.store(0);
+	index_scan_state.need_index_progress.store(1);
 	save_index_scan_state();
 }
 bool get_disk_size(INT64& total_size, INT64& free_size) {

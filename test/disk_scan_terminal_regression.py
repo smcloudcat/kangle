@@ -122,7 +122,8 @@ struct KTimeMatch {bool allowed=true; bool checkTime(time_t){
   while(!resume_time)pthread_cond_wait(&changed,&gate);}
  pthread_mutex_unlock(&gate);return allowed;}};
 struct {const char *disk_cache_dir="cache/",*path=""; KTimeMatch diskWorkTime;} conf;
-struct {int first_index=0,second_index=0,need_index_progress=1; time_t last_scan_time=0;} index_scan_state;
+struct {std::atomic<int> first_index{0};std::atomic<int> second_index{0};
+ std::atomic<int> need_index_progress{1};std::atomic<long long> last_scan_time{0};} index_scan_state;
 std::atomic<bool> index_progress(false);
 int saves=0,dirs=0,opens=0,unlinks=0,stops_in_dir=0;
 INT64 recreate_start_time=0;
@@ -197,7 +198,7 @@ int main(){
  }
  // A queued scanner may first execute only after terminal stop.
  cache.stop_disk();index_progress=true;scan_disk_cache_thread(nullptr);
- assert(!index_progress&&dirs==0&&saves==0&&index_scan_state.need_index_progress==1);
+ assert(!index_progress&&dirs==0&&saves==0&&index_scan_state.need_index_progress.load()==1);
  KHttpObject obj;obj.index.flags=FLAG_IN_DISK;char url[]="http://host";
  assert(create_http_object2(&obj,url,0,nullptr)==cor_cancelled);
  assert(!(obj.index.flags&FLAG_IN_DISK)&&cache.count==0);
@@ -218,7 +219,7 @@ int main(){
  cache.shutdown_disk(false);stops_in_dir=1;
  index_progress=true;scan_disk_cache_thread(nullptr);
  assert(cache.is_disk_terminal()&&!index_progress&&dirs==1&&saves==0);
- assert(index_scan_state.need_index_progress==1&&index_scan_state.last_scan_time==0);
+ assert(index_scan_state.need_index_progress.load()==1&&index_scan_state.last_scan_time==0);
  puts("production scanner stops mid-directory without recording completion");
 }
 '''
@@ -238,7 +239,7 @@ int main(){
  assert(create_http_object2(&obj,url,0,nullptr)==cor_success&&obj.in_cache);
  cache.shutdown_disk(false);index_progress=true;scan_disk_cache_thread(nullptr);
  assert(!index_progress&&dirs==4&&saves==5);
- assert(index_scan_state.need_index_progress==0&&index_scan_state.last_scan_time>0);
+ assert(index_scan_state.need_index_progress.load()==0&&index_scan_state.last_scan_time>0);
  partfiles.push_back("orphan");partfiles.push_back("owned");partobjs["owned"]=true;
  clean_disk_orphan_files("cache");assert(unlinks==1&&partfiles.empty()&&partobjs.empty());
  puts("production nonterminal load publication and complete scanner checkpoint remain functional");
@@ -248,7 +249,7 @@ rebuild_tests = r'''
 int main(){
  cache.shutdown_disk(false);stops_in_dir=1;recreate_index((time_t)123);
  assert(cache.is_disk_terminal()&&!index_progress&&dirs==1&&saves==0);
- assert(index_scan_state.need_index_progress==1&&index_scan_state.last_scan_time==0);
+ assert(index_scan_state.need_index_progress.load()==1&&index_scan_state.last_scan_time==0);
  assert(strstr(log_buffer,"cancelled")&& !strstr(log_buffer,"done"));
  puts("production synchronous rebuild reports cancellation instead of completion");
 }
@@ -258,9 +259,9 @@ int main(){
  cache.shutdown_disk(false);conf.diskWorkTime.allowed=false;
  index_progress=true;scan_disk_cache_thread(nullptr);
  assert(!cache.is_disk_terminal()&&!index_progress&&dirs==0&&saves==0);
- assert(index_scan_state.need_index_progress==1&&index_scan_state.last_scan_time==0);
+ assert(index_scan_state.need_index_progress.load()==1&&index_scan_state.last_scan_time==0);
  conf.diskWorkTime.allowed=true;index_progress=true;scan_disk_cache_thread(nullptr);
- assert(!index_progress&&dirs==4&&saves==5&&index_scan_state.need_index_progress==0);
+ assert(!index_progress&&dirs==4&&saves==5&&index_scan_state.need_index_progress.load()==0);
  puts("production scan time-window pause remains resumable, not terminal cancellation");
 }
 '''
@@ -269,16 +270,16 @@ void *scan_entry(void *){scan_disk_cache_thread(nullptr);return nullptr;}
 int main(){
  cache.shutdown_disk(false);
  // Idle rescan publishes the reset checkpoint immediately.
- index_scan_state.first_index=1;index_scan_state.second_index=1;
- index_scan_state.need_index_progress=0;
+ index_scan_state.first_index.store(1);index_scan_state.second_index.store(1);
+ index_scan_state.need_index_progress.store(0);
  rescan_disk_cache();
- assert(index_scan_state.first_index==0&&index_scan_state.second_index==0);
- assert(index_scan_state.need_index_progress==1&&saves==1);
+ assert(index_scan_state.first_index.load()==0&&index_scan_state.second_index==0);
+ assert(index_scan_state.need_index_progress.load()==1&&saves==1);
 
  // A rescan requested while this process owns the scan must restart it from
  // the first directory instead of being overwritten by the next checkpoint.
- saves=0;dirs=0;index_scan_state.first_index=0;index_scan_state.second_index=0;
- index_scan_state.need_index_progress=1;index_scan_state.last_scan_time=0;
+ saves=0;dirs=0;index_scan_state.first_index.store(0);index_scan_state.second_index.store(0);
+ index_scan_state.need_index_progress.store(1);index_scan_state.last_scan_time.store(0);
  index_progress=true;pause_dir=true;pause_at=2;dir_entered=false;resume_dir=false;
  pthread_t owner;assert(pthread_create(&owner,nullptr,scan_entry,nullptr)==0);
  pthread_mutex_lock(&gate);while(!dir_entered)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
@@ -290,7 +291,7 @@ int main(){
  assert(pthread_join(owner,nullptr)==0);pause_dir=false;pause_at=0;
  // Second directory completes, then the restart rewinds and all four run again.
  assert(dirs==6&&saves==8);
- assert(!index_progress&&index_scan_state.need_index_progress==0);
+ assert(!index_progress&&index_scan_state.need_index_progress.load()==0);
  assert(index_scan_state.last_scan_time>0);
  puts("production rescan during an admitted scan restarts from the first directory");
 }
@@ -303,8 +304,8 @@ int main(){
  // Hold the first real scan entry in its time predicate. The second entry
  // must not read scanner-owned state, submit work, or overlap a rebuild.
  for(int i=0;i<50;++i){
-  index_scan_state.first_index=0;index_scan_state.second_index=0;
-  index_scan_state.need_index_progress=1;pause_time=true;time_entered=false;resume_time=false;
+  index_scan_state.first_index.store(0);index_scan_state.second_index.store(0);
+  index_scan_state.need_index_progress.store(1);pause_time=true;time_entered=false;resume_time=false;
   pthread_t owner;assert(pthread_create(&owner,nullptr,background_entry,nullptr)==0);
   pthread_mutex_lock(&gate);while(!time_entered)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
   assert(index_progress);int before=submissions,old_dirs=dirs;
@@ -318,7 +319,7 @@ int main(){
   queued_scan(nullptr);assert(!index_progress&&dirs==old_dirs+4);
  }
  // The synchronous entry also owns the same gate throughout directory I/O.
- index_scan_state.need_index_progress=1;pause_dir=true;dir_entered=false;resume_dir=false;
+ index_scan_state.need_index_progress.store(1);pause_dir=true;dir_entered=false;resume_dir=false;
  pthread_t owner;assert(pthread_create(&owner,nullptr,rebuild_entry,nullptr)==0);
  pthread_mutex_lock(&gate);while(!dir_entered)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
  int before=submissions;assert(index_progress&&recreate_start_time==123);
@@ -328,12 +329,12 @@ int main(){
  // Failed submission, time-window refusal and no-work each release admission.
  submit_ok=false;scan_disk_cache();assert(!index_progress&&submissions==before+1);
  submit_ok=true;conf.diskWorkTime.allowed=false;scan_disk_cache();assert(!index_progress&&submissions==before+1);
- conf.diskWorkTime.allowed=true;index_scan_state.need_index_progress=0;
+ conf.diskWorkTime.allowed=true;index_scan_state.need_index_progress.store(0);
  scan_disk_cache();assert(!index_progress&&submissions==before+1);
- index_scan_state.need_index_progress=1;scan_disk_cache();assert(index_progress&&submissions==before+2);
+ index_scan_state.need_index_progress.store(1);scan_disk_cache();assert(index_progress&&submissions==before+2);
  // Queued-before-stop admission cancels without scan I/O, and does not reopen.
  int old_dirs=dirs;cache.stop_disk();queued_scan(nullptr);
- assert(!index_progress&&dirs==old_dirs&&index_scan_state.need_index_progress==1);
+ assert(!index_progress&&dirs==old_dirs&&index_scan_state.need_index_progress.load()==1);
  scan_disk_cache();recreate_index((time_t)999);assert(!index_progress&&submissions==before+2);
  puts("production atomic scan admission: 50 competing entries, queued ownership, sync/async exclusion, submit failure/retry, cancellation passed (adapters, not I/O drain)");
 }
