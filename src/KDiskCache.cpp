@@ -519,25 +519,50 @@ void recreate_index_dir(const char* cache_dir)
 bool recreate_index(const char* path, int& first_dir_index, int& second_dir_index, KTimeMatch* tm = NULL)
 {
 	KStringBuf s;
-	for (; first_dir_index <= CACHE_DIR_MASK1; first_dir_index++) {
-		for (; second_dir_index <= CACHE_DIR_MASK2; second_dir_index++) {
-			if (cache.is_disk_terminal() || (tm && !tm->checkTime(time(NULL)))) {
-				return false;
-			}
-			s << path;
-			s.add_as_hex(first_dir_index);
-			s << PATH_SPLIT_CHAR;
-			s.add_as_hex(second_dir_index);
-			recreate_index_dir(s.c_str());
-			s.clear();
-			if (cache.is_disk_terminal()) {
-				return false;
-			}
+	int first = first_dir_index;
+	int second = second_dir_index;
+	for (;;) {
+		// Consume a restart request before publishing any further checkpoint, so
+		// a rescan issued during this scan cannot be lost to the next save.
+		if (cache.take_scan_restart()) {
+			first = 0;
+			second = 0;
+			first_dir_index = 0;
+			second_dir_index = 0;
 			save_index_scan_state();
+			continue;
 		}
-		second_dir_index = 0;
+		if (first > CACHE_DIR_MASK1) {
+			first_dir_index = first;
+			second_dir_index = second;
+			return true;
+		}
+		if (second > CACHE_DIR_MASK2) {
+			second = 0;
+			first++;
+			continue;
+		}
+		if (cache.is_disk_terminal() || (tm && !tm->checkTime(time(NULL)))) {
+			first_dir_index = first;
+			second_dir_index = second;
+			return false;
+		}
+		s << path;
+		s.add_as_hex(first);
+		s << PATH_SPLIT_CHAR;
+		s.add_as_hex(second);
+		recreate_index_dir(s.c_str());
+		s.clear();
+		if (cache.is_disk_terminal()) {
+			first_dir_index = first;
+			second_dir_index = second;
+			return false;
+		}
+		first_dir_index = first;
+		second_dir_index = second;
+		save_index_scan_state();
+		second++;
 	}
-	return true;
 }
 void recreate_index(time_t start_time)
 {
@@ -676,6 +701,12 @@ void scan_disk_cache()
 
 void rescan_disk_cache()
 {
+	// A scan already admitted in this process owns the cursor updates. Ask it to
+	// restart instead of writing a reset that its next checkpoint would overwrite.
+	if (index_progress.load()) {
+		cache.request_scan_restart();
+		return;
+	}
 	index_scan_state.first_index = 0;
 	index_scan_state.second_index = 0;
 	index_scan_state.need_index_progress = 1;

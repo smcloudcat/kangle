@@ -292,6 +292,19 @@ public:
 		disk_shutdown.store(disk_terminal);
 		cacheLock.Unlock();
 	}
+	// A scanner owns admission for its whole lifetime. A rescan requested while
+	// it runs must restart that scan from the first directory; otherwise the
+	// scanner's next checkpoint silently overwrites the reset cursors. This flag
+	// only covers scans admitted in this process (cross-process rescan still
+	// relies on the persisted state file and is not a drain contract).
+	void request_scan_restart()
+	{
+		scan_restart.store(true);
+	}
+	bool take_scan_restart()
+	{
+		return scan_restart.exchange(false);
+	}
 	void UpdateVary(KHttpObject *obj, KVary *vary);
 	KHttpObjectHash *getHash(u_short h)
 	{
@@ -351,6 +364,7 @@ private:
 	volatile bool clean_blocked;
 	enum { disk_enabled = 0, disk_disabled = 1, disk_terminal = 2 };
 	std::atomic<int> disk_shutdown;
+	std::atomic<bool> scan_restart;
 	int count;
 	int mem_count;
 	int disk_count;

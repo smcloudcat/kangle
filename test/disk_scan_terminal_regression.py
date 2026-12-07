@@ -27,7 +27,8 @@ def function(text, marker):
 
 methods = '\n'.join(function(header, marker) for marker in (
     '\tbool add(', '\tbool is_disk_shutdown()', '\tvoid shutdown_disk(',
-    '\tbool is_disk_terminal()', '\tvoid stop_disk()'))
+    '\tbool is_disk_terminal()', '\tvoid stop_disk()',
+    '\tvoid request_scan_restart()', '\tbool take_scan_restart()'))
 state = header[header.index('\tenum { disk_enabled'):header.index('\tint count;')]
 enum_source = (ROOT / 'include/KDiskCache.h').read_text(encoding='utf-8')
 enum_start = enum_source.index('enum cor_result')
@@ -103,7 +104,7 @@ struct List {int adds=0; void add(KHttpObject *){++adds;}};
 '''
 cache = ('struct KCache {\n' + state + '\nMutex cacheLock; bool clean_blocked=false; '
          'int count=0; Hash objHash[HASH_SIZE]; List objList[2];\n'
-         'KCache():disk_shutdown(disk_disabled){}\n'
+         'KCache():disk_shutdown(disk_disabled),scan_restart(false){}\n'
          'unsigned hash_url(KUrl *){return 0;} Hash *getHash(unsigned){return &objHash[0];}\n'
          + methods + '\n} cache;\n')
 scanner_stub = r'''
@@ -142,9 +143,10 @@ cor_result create_http_object(KFile *,KHttpObject *obj,unsigned,const char *file
  char url[]="http://host";
  return create_http_object2(obj,url,0,file);}
 bool pause_dir=false, dir_entered=false, resume_dir=false;
+int pause_at=0;
 void recreate_index_dir(const char *){
  pthread_mutex_lock(&gate);
- ++dirs;if(pause_dir){dir_entered=true;pthread_cond_broadcast(&changed);
+ ++dirs;if(pause_dir&&(pause_at==0||dirs==pause_at)){dir_entered=true;pthread_cond_broadcast(&changed);
   while(!resume_dir)pthread_cond_wait(&changed,&gate);}
  pthread_mutex_unlock(&gate);
  if(stops_in_dir)cache.stop_disk();}
@@ -156,6 +158,7 @@ loops = function(source, 'bool recreate_index(const char* path,')
 rebuild = function(source, 'void recreate_index(time_t start_time)')
 thread = function(source, 'KTHREAD_FUNCTION scan_disk_cache_thread(')
 scan = function(source, 'void scan_disk_cache()')
+rescan = function(source, 'void rescan_disk_cache()')
 assert 'extern std::atomic<bool> index_progress;' in enum_source
 assert 'std::atomic<bool> index_progress(false);' in source
 file_index = function(source, 'int create_file_index(')
@@ -261,6 +264,37 @@ int main(){
  puts("production scan time-window pause remains resumable, not terminal cancellation");
 }
 '''
+restart_tests = r'''
+void *scan_entry(void *){scan_disk_cache_thread(nullptr);return nullptr;}
+int main(){
+ cache.shutdown_disk(false);
+ // Idle rescan publishes the reset checkpoint immediately.
+ index_scan_state.first_index=1;index_scan_state.second_index=1;
+ index_scan_state.need_index_progress=0;
+ rescan_disk_cache();
+ assert(index_scan_state.first_index==0&&index_scan_state.second_index==0);
+ assert(index_scan_state.need_index_progress==1&&saves==1);
+
+ // A rescan requested while this process owns the scan must restart it from
+ // the first directory instead of being overwritten by the next checkpoint.
+ saves=0;dirs=0;index_scan_state.first_index=0;index_scan_state.second_index=0;
+ index_scan_state.need_index_progress=1;index_scan_state.last_scan_time=0;
+ index_progress=true;pause_dir=true;pause_at=2;dir_entered=false;resume_dir=false;
+ pthread_t owner;assert(pthread_create(&owner,nullptr,scan_entry,nullptr)==0);
+ pthread_mutex_lock(&gate);while(!dir_entered)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
+ // The first directory was checkpointed; rescan must not write its own state.
+ assert(dirs==2&&saves==1);
+ rescan_disk_cache();
+ assert(saves==1);
+ pthread_mutex_lock(&gate);resume_dir=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&gate);
+ assert(pthread_join(owner,nullptr)==0);pause_dir=false;pause_at=0;
+ // Second directory completes, then the restart rewinds and all four run again.
+ assert(dirs==6&&saves==8);
+ assert(!index_progress&&index_scan_state.need_index_progress==0);
+ assert(index_scan_state.last_scan_time>0);
+ puts("production rescan during an admitted scan restarts from the first directory");
+}
+'''
 admission_tests = r'''
 void *background_entry(void *){scan_disk_cache();return nullptr;}
 void *rebuild_entry(void *){recreate_index((time_t)123);return nullptr;}
@@ -306,10 +340,10 @@ int main(){
 '''
 with tempfile.TemporaryDirectory(prefix='kangle-scan-terminal-') as directory:
     path = pathlib.Path(directory)
-    for name, main in [('publication', tests), ('mid-scan', mid_tests), ('file-cancel', file_tests), ('normal', normal_tests), ('rebuild-cancel', rebuild_tests), ('time-window', time_window_tests), ('admission', admission_tests)]:
+    for name, main in [('publication', tests), ('mid-scan', mid_tests), ('file-cancel', file_tests), ('normal', normal_tests), ('rebuild-cancel', rebuild_tests), ('time-window', time_window_tests), ('restart', restart_tests), ('admission', admission_tests)]:
         cpp, binary = path / (name + '.cpp'), path / (name + '.exe')
         cpp.write_text('\n'.join((stub, result_enum, cache, scanner_stub, create,
-                                  file_stub, file_index, orphan_cleanup, loops, rebuild, thread, scan, load_stub, load, main)), encoding='utf-8')
+                                  file_stub, file_index, orphan_cleanup, loops, rebuild, thread, scan, rescan, load_stub, load, main)), encoding='utf-8')
         subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-UNDEBUG', '-pthread', str(cpp), '-o', str(binary)], check=True, timeout=60)
         subprocess.run([str(binary)], check=True, timeout=30)
