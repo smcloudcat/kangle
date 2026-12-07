@@ -382,12 +382,14 @@ const char *get_obj_url_key(KHttpObject *, void *) {
     # Compile the production atomic disk gate accessors with the actual index
     # work path. A delayed ci_load must not reopen shutdown_fiber's terminal gate.
     cache_header = (ROOT / 'include/KCache.h').read_text(encoding='utf-8')
+    cache_ctor = (ROOT / 'src/KCache.cpp').read_text(encoding='utf-8')
+    assert 'KCache::KCache() : disk_shutdown(disk_disabled)' in cache_ctor
     gate_methods = cache_header[cache_header.index('\tbool is_disk_shutdown()'):cache_header.index('\tvoid UpdateVary(')]
     gate_state = cache_header[cache_header.index('\tenum { disk_enabled'):cache_header.index('\tint count;')]
     cache_start = admission_stub.index('struct Cache {')
     cache_end = admission_stub.index('} cache;', cache_start) + len('} cache;')
     admission_stub = (admission_stub[:cache_start] + 'struct Cache {\n' + gate_state
-                      + '\nCache() {disk_shutdown = disk_disabled;}\n' + gate_methods
+                      + '\nCache() : disk_shutdown(disk_disabled) {}\n' + gate_methods
                       + '} cache;' + admission_stub[cache_end:])
     admission_tests = r'''
 KDiskCacheIndex *dci=nullptr;
@@ -482,7 +484,12 @@ int main() {
   assert(pthread_join(loader,nullptr)==0 && cache.is_disk_shutdown());
   index.start(ci_close,nullptr); assert(cache.is_disk_shutdown());}
  // Repeated concurrent temporary toggles cannot overwrite a terminal stop.
- {Cache local; pthread_t a,b;
+ {Cache local;
+  assert(local.is_disk_shutdown());
+  local.shutdown_disk(false); assert(!local.is_disk_shutdown());
+  local.shutdown_disk(true); assert(local.is_disk_shutdown());
+  local.shutdown_disk(false); assert(!local.is_disk_shutdown());
+  pthread_t a,b;
   assert(pthread_create(&a,nullptr,toggle_disk_gate,&local)==0);
   assert(pthread_create(&b,nullptr,toggle_disk_gate,&local)==0);
   local.stop_disk();
