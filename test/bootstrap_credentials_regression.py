@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compile and exercise the real, dependency-free first-install helper."""
+import argparse
 import os
 import pathlib
 import re
@@ -10,14 +11,19 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--helper', type=pathlib.Path,
+                        help='exercise an already compiled helper (for sanitizer builds)')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='kangle-bootstrap-') as directory:
         base = pathlib.Path(directory)
-        exe = base / ('helper.exe' if os.name == 'nt' else 'helper')
-        command = ['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror',
-                   str(ROOT / 'test/bootstrap_credentials_helper.cpp'), '-o', str(exe)]
-        if os.name == 'nt':
-            command += ['-ladvapi32']
-        subprocess.run(command, check=True)
+        exe = args.helper.resolve() if args.helper else base / ('helper.exe' if os.name == 'nt' else 'helper')
+        if not args.helper:
+            command = ['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror',
+                       str(ROOT / 'test/bootstrap_credentials_helper.cpp'), '-o', str(exe)]
+            if os.name == 'nt':
+                command += ['-ladvapi32']
+            subprocess.run(command, check=True)
         sample = base / 'config-default.xml'
         sample.write_bytes((ROOT / 'etc/config-default.xml').read_bytes())
         config = base / 'config.xml'
