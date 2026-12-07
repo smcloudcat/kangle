@@ -21,7 +21,7 @@ bool loadDiskCacheIndex(unsigned filename1, unsigned filename2, const char *url,
 		dci->load_count++;
 	}
 	obj->release();
-	return result != cor_failed;
+	return result == cor_success || result == cor_incache;
 }
 kev_result diskCacheIndexCallBack(void *data,int msec)
 {

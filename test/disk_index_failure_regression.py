@@ -389,7 +389,7 @@ const char *get_obj_url_key(KHttpObject *, void *) {
     cache_start = admission_stub.index('struct Cache {')
     cache_end = admission_stub.index('} cache;', cache_start) + len('} cache;')
     admission_stub = (admission_stub[:cache_start] + 'struct Cache {\n' + gate_state
-                      + '\nCache() : disk_shutdown(disk_disabled) {}\n' + gate_methods
+                      + '\nstruct {pthread_mutex_t value=PTHREAD_MUTEX_INITIALIZER; void Lock() {pthread_mutex_lock(&value);} void Unlock() {pthread_mutex_unlock(&value);}} cacheLock;\nCache() : disk_shutdown(disk_disabled) {}\n' + gate_methods
                       + '} cache;' + admission_stub[cache_end:])
     admission_tests = r'''
 KDiskCacheIndex *dci=nullptr;

@@ -319,6 +319,11 @@ bool saveCacheIndex(bool close_index)
 }
 cor_result create_http_object2(KHttpObject* obj, char* url, uint32_t flag_encoding, const char* verified_filename)
 {
+	if (cache.is_disk_terminal()) {
+		// The caller still owns the on-disk file; cancellation is not corruption.
+		KBIT_CLR(obj->index.flags, FLAG_IN_DISK);
+		return cor_cancelled;
+	}
 	char* vary = strchr(url, '\n');
 	if (vary != NULL) {
 		*vary = '\0';
@@ -374,7 +379,7 @@ cor_result create_http_object2(KHttpObject* obj, char* url, uint32_t flag_encodi
 		return cor_success;
 	}
 	KBIT_CLR(obj->index.flags, FLAG_IN_DISK);
-	return cor_failed;
+	return cache.is_disk_terminal() ? cor_cancelled : cor_failed;
 }
 cor_result create_http_object(KHttpObject* obj, const char* url, uint32_t flag_encoding, const char* verified_filename)
 {
@@ -397,6 +402,9 @@ cor_result create_http_object(KFile* fp, KHttpObject* obj, uint32_t url_flag_enc
 }
 int create_file_index(const char* file, void* param)
 {
+	if (cache.is_disk_terminal()) {
+		return 0;
+	}
 	KStringBuf s;
 	cor_result result = cor_failed;
 	KHttpObject* obj;
@@ -468,7 +476,7 @@ int create_file_index(const char* file, void* param)
 	obj->release();
 failed:
 	fp.close();
-	if (result == cor_failed) {
+	if (result == cor_failed && !cache.is_disk_terminal()) {
 		klog(KLOG_NOTICE, "create http object failed,remove file[%s]\n", file_name);
 		unlink(file_name);
 	}
@@ -480,6 +488,9 @@ void clean_disk_orphan_files(const char* cache_dir)
 #ifdef ENABLE_BIG_OBJECT_206
 	std::list<std::string>::iterator it;
 	for (it = partfiles.begin(); it != partfiles.end(); it++) {
+		if (cache.is_disk_terminal()) {
+			break;
+		}
 		KFile partFile;
 		std::map<std::string, bool>::iterator it2 = partobjs.find((*it));
 		if (it2 == partobjs.end()) {
@@ -509,7 +520,7 @@ bool recreate_index(const char* path, int& first_dir_index, int& second_dir_inde
 	KStringBuf s;
 	for (; first_dir_index <= CACHE_DIR_MASK1; first_dir_index++) {
 		for (; second_dir_index <= CACHE_DIR_MASK2; second_dir_index++) {
-			if (tm && !tm->checkTime(time(NULL))) {
+			if (cache.is_disk_terminal() || (tm && !tm->checkTime(time(NULL)))) {
 				return false;
 			}
 			s << path;
@@ -518,6 +529,9 @@ bool recreate_index(const char* path, int& first_dir_index, int& second_dir_inde
 			s.add_as_hex(second_dir_index);
 			recreate_index_dir(s.c_str());
 			s.clear();
+			if (cache.is_disk_terminal()) {
+				return false;
+			}
 			save_index_scan_state();
 		}
 		second_dir_index = 0;
@@ -526,7 +540,7 @@ bool recreate_index(const char* path, int& first_dir_index, int& second_dir_inde
 }
 void recreate_index(time_t start_time)
 {
-	if (index_progress) {
+	if (index_progress || cache.is_disk_terminal()) {
 		return;
 	}
 	recreate_start_time = start_time;
@@ -610,6 +624,10 @@ void get_disk_base_dir(KWStream& s)
 }
 KTHREAD_FUNCTION scan_disk_cache_thread(void* param)
 {
+	if (cache.is_disk_terminal()) {
+		index_progress = false;
+		KTHREAD_RETURN;
+	}
 	KString path;
 	if (*conf.disk_cache_dir) {
 		path = conf.disk_cache_dir;
@@ -618,7 +636,8 @@ KTHREAD_FUNCTION scan_disk_cache_thread(void* param)
 		path += "cache";
 		path += PATH_SPLIT_CHAR;
 	}
-	if (recreate_index(path.c_str(), index_scan_state.first_index, index_scan_state.second_index, &conf.diskWorkTime)) {
+	if (recreate_index(path.c_str(), index_scan_state.first_index, index_scan_state.second_index, &conf.diskWorkTime) &&
+		!cache.is_disk_terminal()) {
 		index_scan_state.need_index_progress = 0;
 		index_scan_state.last_scan_time = time(NULL);
 		save_index_scan_state();

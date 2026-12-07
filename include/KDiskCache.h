@@ -94,6 +94,7 @@ enum cor_result
 	cor_failed,
 	cor_success,
 	cor_incache,
+	cor_cancelled,
 };
 bool obj_can_disk_cache(KHttpRequest *rq, KHttpObject *obj);
 cor_result create_http_object(KHttpObject *obj,const char *url, uint32_t flag_encoding,const char *verified_filename=NULL);

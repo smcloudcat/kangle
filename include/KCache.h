@@ -76,7 +76,7 @@ public:
 		}
 		assert(obj->in_cache == 0);		
 		cacheLock.Lock();
-		if (clean_blocked) {
+		if (clean_blocked || (list_state == LIST_IN_DISK && is_disk_terminal())) {
 			cacheLock.Unlock();
 			//klog(KLOG_INFO, "clean_blocked add to cache failed\n");
 			return false;
@@ -280,10 +280,17 @@ public:
 				shutdown_flag ? disk_disabled : disk_enabled)) {
 		}
 	}
+	bool is_disk_terminal()
+	{
+		return disk_shutdown.load() == disk_terminal;
+	}
 	void stop_disk()
 	{
+		// Serialize with disk-object publication, but not yielding disk I/O.
 		// Admission only: existing writers/scanners/unlinks still need draining.
+		cacheLock.Lock();
 		disk_shutdown.store(disk_terminal);
+		cacheLock.Unlock();
 	}
 	void UpdateVary(KHttpObject *obj, KVary *vary);
 	KHttpObjectHash *getHash(u_short h)
