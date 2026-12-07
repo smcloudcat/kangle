@@ -3,11 +3,32 @@
 #include "KHttpStream.h"
 #include "KFileName.h"
 #include "kfiber.h"
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 class KFileStream : public KWStream {
 public:
 	bool open(const char *str,fileModel model=fileWrite)
 	{
 		return fp.open(str, model);
+	}
+	// Adopt the exclusively created handle without reopening the pathname.
+	bool open_exclusive(const char* str)
+	{
+		if (fp.opened()) {
+			return false;
+		}
+#ifdef _WIN32
+		FILE_HANDLE handle = CreateFileA(str, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+			FILE_ATTRIBUTE_NORMAL, NULL);
+#else
+		FILE_HANDLE handle = ::open(str, O_WRONLY | O_CREAT | O_EXCL, 0600);
+#endif
+		if (!kflike(handle)) {
+			return false;
+		}
+		fp.setHandle(handle);
+		return true;
 	}
 	int write(const char *buf, int len) override
 	{

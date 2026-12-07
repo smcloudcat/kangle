@@ -11,6 +11,7 @@
 #include "KAccessDsoSupport.h"
 #include "HttpFiber.h"
 #include "KDefer.h"
+#include <random>
 #define ASYNC_DOWNLOAD_TMP_EXT ".tmp"
 #ifdef ENABLE_SIMULATE_HTTP
 int skip_access_request(void* arg, int got) {
@@ -219,6 +220,7 @@ KSimulateSink::~KSimulateSink()
 }
 typedef struct {
 	KString save_file;
+	KString temporary_file;
 	time_t last_modified;
 	int code;
 	bool gzip;
@@ -230,9 +232,21 @@ int WINAPI async_download_header_finish(void* arg, uint16_t status_code, int64_t
 	if (status_code == STATUS_OK) {
 		KFileStream* fs = new KFileStream;
 		fs->last_modified = dw->last_modified;
-		KStringBuf filename;
-		filename << dw->save_file << ASYNC_DOWNLOAD_TMP_EXT;
-		if (!fs->open(filename.c_str())) {
+		// Randomness reduces collisions; exclusive creation owns the staging
+		// file. Never reopen it or truncate another in-flight download's file.
+		std::random_device random;
+		for (int attempt = 0; attempt < 64; ++attempt) {
+			char suffix[80];
+			snprintf(suffix, sizeof(suffix), ASYNC_DOWNLOAD_TMP_EXT "-%08x%08x",
+				(unsigned)random(), (unsigned)random());
+			KStringBuf filename;
+			filename << dw->save_file << suffix;
+			if (fs->open_exclusive(filename.c_str())) {
+				dw->temporary_file = filename.c_str();
+				break;
+			}
+		}
+		if (dw->temporary_file.empty()) {
 			delete fs;
 			return 1;
 		}
@@ -268,8 +282,7 @@ int WINAPI async_download_body_hook(void *arg, const char *data, int len)
 			}
 			delete dw->st;
 			dw->st = NULL;
-			KStringBuf filename;
-			filename << dw->save_file << ASYNC_DOWNLOAD_TMP_EXT;
+			const KString& filename = dw->temporary_file;
 			if (ret==KGL_OK && len == 1 && (dw->code==200 || dw->code==206)) {
 				// Same-directory atomic replacement, as in KExtendProgram/DAV PUT.
 				// Never remove the old download before publication succeeds.

@@ -20,6 +20,7 @@ found for it is turned into a response header X-Geo-<label> by later chains.
 Usage: python3 test/geo_mark_regression.py /absolute/path/to/kangle
 Uses an isolated prefix and does not change the installed configuration.
 """
+import glob
 import gzip
 import http.client
 import http.server
@@ -353,9 +354,9 @@ def run(binary):
                 with open(downloaded, 'rb') as f:
                     assert f.read() == b'*P\n172.16.0.0/12\n', 'replace failure lost old file'
                 deadline = time.time() + 2
-                while os.path.exists(downloaded + '.tmp') and time.time() < deadline:
+                while glob.glob(downloaded + '.tmp-*') and time.time() < deadline:
                     time.sleep(.01)
-                assert not os.path.exists(downloaded + '.tmp'), 'replace failure leaked completed .tmp'
+                assert not glob.glob(downloaded + '.tmp-*'), 'replace failure leaked completed staging file'
                 print('PASS: OS-rejected atomic replace preserves old bytes and cleans .tmp', flush=True)
             finally:
                 kernel.CloseHandle(handle)

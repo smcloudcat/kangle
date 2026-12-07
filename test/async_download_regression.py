@@ -2,9 +2,10 @@
 """Compile real download completion/status/callback functions with adapters.
 
 Run: python test/async_download_regression.py
-The HTTP/fiber scheduler and stream are adapters, not an end-to-end server
-check. Production async_download_body_hook, kgl_async_download and async_download
-are extracted verbatim; rename/MoveFileEx and unlink are real OS operations.
+The HTTP/fiber scheduler and gzip decoder are adapters, not an end-to-end
+server check. Production header/body hooks, KFileStream, kgl_async_download and
+async_download are extracted verbatim; stream handle writes/closes and
+rename/MoveFileEx/unlink are real OS operations (mtime is an adapter).
 Windows deny-delete sharing forces failure after a complete successful write.
 """
 from pathlib import Path
@@ -33,6 +34,8 @@ code = r'''
 #include <string>
 #include <sstream>
 #include <fstream>
+#include <random>
+#include <fcntl.h>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -55,16 +58,61 @@ struct KStringBuf {
     }
     const char* c_str() const { return value.c_str(); }
 };
+#define STATUS_OK 200
+#define STREAM_WRITE_SUCCESS 0
+using FILE_HANDLE =
+#ifdef _WIN32
+HANDLE;
+bool kflike(HANDLE h) { return h!=INVALID_HANDLE_VALUE; }
+bool kfutime(HANDLE, time_t) { return true; }
+#else
+int;
+bool kflike(int h) { return h>=0; }
+bool kfutime(int, time_t) { return true; }
+#endif
+struct KFile {
+    FILE_HANDLE handle;
+    bool is_open=false;
+    bool opened() {return is_open;}
+    ~KFile() {close();}
+    bool open(const char*, int) {assert(false); return false;}
+    void setHandle(FILE_HANDLE h) {handle=h; is_open=true;}
+    FILE_HANDLE getHandle() {return handle;}
+    int write(const char* b, int n) {
+#ifdef _WIN32
+        DWORD written=0; return WriteFile(handle,b,n,&written,nullptr) ? int(written) : -1;
+#else
+        return ::write(handle,b,n);
+#endif
+    }
+    void close() {if (!is_open) return;
+#ifdef _WIN32
+        assert(CloseHandle(handle));
+#else
+        assert(::close(handle)==0);
+#endif
+        is_open=false;
+    }
+};
+using fileModel=int;
+const int fileWrite=0;
 struct KWStream {
-    FILE* fp;
-    explicit KWStream(const char* name): fp(fopen(name, "wb")) { assert(fp); }
-    virtual ~KWStream() { if (fp) fclose(fp); }
-    int write_all(const char* data, int len) { return fwrite(data,1,len,fp)==size_t(len) ? KGL_OK : STREAM_WRITE_FAILED; }
-    int write_end(int result) { assert(fclose(fp)==0); fp=nullptr; return result; }
+    virtual ~KWStream() {}
+    virtual int write(const char*, int)=0;
+    virtual int write_end(int result)=0;
+    int write_all(const char* b, int n) {return write(b,n)==n ? KGL_OK : STREAM_WRITE_FAILED;}
+};
+struct KGzipDecompress : KWStream {
+    KGzipDecompress(bool, KWStream*, bool) {assert(false);}
+    int write(const char*, int) override {return -1;}
+    int write_end(int n) override {return n;}
 };
 '''
+stream = (ROOT / "include/KFileStream.h").read_text(encoding="utf-8")
+code += stream[stream.index("class KFileStream"):stream.index("class KAsyncFileStream")]
 start = source.index("typedef struct {", source.index("KSimulateSink::~KSimulateSink"))
 code += source[start:source.index("int WINAPI async_download_header_finish", start)]
+code += function("int WINAPI async_download_header_finish(")
 code += function("int WINAPI async_download_body_hook(")
 code += r'''
 struct KHttpHeader {};
@@ -74,12 +122,11 @@ struct kgl_async_http {
     void* arg; char* url; const char* meth; int post_len, flags;
     KHttpHeader* rh;
     int (*header)(void*, const char*, int, const char*, int);
-    int (*header_finish)(void*, unsigned short, long long);
+    int (*header_finish)(void*, uint16_t, int64_t);
     int (*body)(void*, const char*, int);
     void* post;
 };
 int async_download_header_hook(void*, const char*, int, const char*, int) {return 0;}
-int async_download_header_finish(void*, unsigned short, long long) {return 0;}
 bool kfiber_is_main() { return false; }
 char* make_http_time(time_t, char* buf, size_t) { buf[0]=0; return buf; }
 KHttpHeader* new_http_header(const char*, int, const char*, int) {return new KHttpHeader;}
@@ -88,9 +135,9 @@ int response_code = 200, completion = 1;
 std::string temporary;
 int kgl_simuate_http_request(kgl_async_http* ctx, kfiber** fiber) {
     auto dw = static_cast<async_download_worker*>(ctx->arg);
+    assert(ctx->header_finish(ctx->arg, 200, 8)==0);
     dw->code = response_code;
-    temporary = dw->save_file + ASYNC_DOWNLOAD_TMP_EXT;
-    dw->st = new KWStream(temporary.c_str());
+    temporary = dw->temporary_file;
     assert(ctx->body(ctx->arg, "new data", 8)==0);
     assert(ctx->body(ctx->arg, nullptr, completion)==0);
     *fiber = nullptr;
@@ -122,6 +169,38 @@ void download() {
     assert(callback_count==previous+1);
 }
 int main() {
+    // Overlap two production workers through their header/body callbacks.
+    // Aborting one must not unlink or truncate the other's private staging.
+    async_download_worker a{}, b{};
+    a.save_file=b.save_file="download.dat";
+    assert(async_download_header_finish(&a,200,8)==0);
+    assert(async_download_header_finish(&b,200,8)==0);
+    assert(a.temporary_file!=b.temporary_file);
+    assert(async_download_body_hook(&a,"first",5)==0);
+    assert(async_download_body_hook(&b,"second",6)==0);
+    assert(async_download_body_hook(&a,nullptr,0)==0);
+    struct stat stage;
+    assert(stat(b.temporary_file.c_str(), &stage)==0);
+    assert(async_download_body_hook(&b,nullptr,1)==0);
+    assert(read_file("download.dat")=="second");
+    assert(stat(a.temporary_file.c_str(), &stage)!=0);
+    assert(stat(b.temporary_file.c_str(), &stage)!=0);
+    async_download_worker c{}, d{};
+    c.save_file=d.save_file="download.dat";
+    assert(async_download_header_finish(&c,200,8)==0);
+    assert(async_download_header_finish(&d,200,8)==0);
+    assert(async_download_body_hook(&c,"winner1",7)==0);
+    assert(async_download_body_hook(&d,"winner2",7)==0);
+    assert(async_download_body_hook(&c,nullptr,1)==0);
+    assert(read_file("download.dat")=="winner1");
+    assert(async_download_body_hook(&d,nullptr,1)==0);
+    assert(read_file("download.dat")=="winner2");
+    // An existing staging pathname cannot be truncated by exclusive open.
+    { std::ofstream f("occupied.tmp"); f << "untouched"; }
+    { KFileStream stream; assert(!stream.open_exclusive("occupied.tmp")); }
+    assert(read_file("occupied.tmp")=="untouched");
+    assert(unlink("occupied.tmp")==0);
+    puts("PASS: overlapping workers own independent staging and exclusive open preserves existing files");
     { std::ofstream f("download.dat", std::ios::binary); f << "old data"; }
 #ifdef _WIN32
     HANDLE lock = CreateFileA("download.dat", GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE,
