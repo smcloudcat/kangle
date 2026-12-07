@@ -33,6 +33,7 @@
 #include "KHttpServerParser.h"
 #include "KVirtualHostManage.h"
 #include "KBodyWStream.h"
+#include "KCsrfToken.h"
 #include "KProcessManage.h"
 #include "KLogHandle.h"
 #include "KUrlParser.h"
@@ -2316,6 +2317,26 @@ void init_manager_handler() {
 		} else {
 			return send_http2(rq, nullptr, STATUS_NOT_FOUND, nullptr);
 		}
+		});
+	KHttpManage::handler.add(_KS("/csrf_token"), [](kgl_str_t* path, void* data, KHttpRequest* rq, kgl_input_stream* in, kgl_output_stream* out) -> KGL_RESULT {
+		if (rq->sink->data.meth != METH_GET) {
+			return out->f->error(out->ctx, 405, _KS("GET required"));
+		}
+		char token[128];
+		if (!csrf_token_init(conf.path.c_str()) || !csrf_token_issue(token, sizeof(token))) {
+			return out->f->error(out->ctx, 500, _KS("csrf token unavailable"));
+		}
+		std::string body = "{\"token\":\"";
+		body += token;
+		body += "\"}";
+		out->f->write_header(out->ctx, kgl_header_content_type, _KS("application/json"));
+		out->f->write_unknow_header(out->ctx, _KS("Cache-Control"), _KS("no-store"));
+		KBodyWStream st;
+		auto result = out->f->write_header_finish(out->ctx, (INT64)body.size(), &st.body);
+		if (result != KGL_OK) {
+			return result;
+		}
+		return st.write_end(st.write_all(body.c_str(), (int)body.size()));
 		});
 	KHttpManage::handler.add(_KS("/cfg/*"), [](kgl_str_t* path, void* data, KHttpRequest* rq, kgl_input_stream* in, kgl_output_stream* out) -> KGL_RESULT {
 		if (path->len == 0) {

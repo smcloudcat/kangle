@@ -35,6 +35,11 @@ def validate(workflow):
     standalone = named('standalone safety regressions')
     cmake = named('cmake')
     make = named('make')
+    csrf_service = named('management CSRF service regressions')
+    assert make < csrf_service, 'CSRF service probe requires the built binary'
+    assert 'test/csrf_service_regression.py' in steps[csrf_service].get('run', '')
+    assert '$GITHUB_WORKSPACE/build/kangle' in steps[csrf_service].get('run', '')
+    make = named('make')
     host_service = named('management Host service regressions')
     assert cmake < make < host_service, 'management Host service requires fresh production build'
     assert steps[host_service].get('run', '').strip() == (
@@ -64,7 +69,8 @@ def validate(workflow):
     run = steps[standalone].get('run', '')
     expected = ('ci_dependency_order', 'bootstrap_credentials', 'kfile_log', 'manage_security',
                 'upstream_read', 'cache_move', 'log_rotate', 'disk_index_failure',
-                'disk_scan_terminal', 'loopback_benchmark', 'async_download', 'whm_request')
+                'disk_scan_terminal', 'loopback_benchmark', 'async_download', 'csrf_token',
+                'whm_request')
     for name in expected:
         assert 'test/' + name + '_regression.py' in run, 'missing standalone regression: ' + name
     assert 'module/whm/trust_boundary_regression.py' in run
@@ -82,7 +88,8 @@ class DependencyOrder(unittest.TestCase):
     def test_negative_controls(self):
         mutations = ('late_prepare', 'late_submodule', 'late_node', 'missing_gcc',
                      'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
-                     'early_host_service', 'missing_host_binary')
+                     'early_host_service', 'missing_host_binary', 'missing_csrf_token',
+                     'csrf_before_build')
         for mutation in mutations:
             with self.subTest(mutation=mutation):
                 workflow = deepcopy(self.workflow)
@@ -96,6 +103,14 @@ class DependencyOrder(unittest.TestCase):
                         steps.insert(steps.index(make), host)
                     else:
                         host['run'] = host['run'].replace(' "$GITHUB_WORKSPACE/build/kangle"', '')
+                elif mutation in ('missing_csrf_token', 'csrf_before_build'):
+                    csrf = next(step for step in steps if step.get('name') == 'management CSRF service regressions')
+                    if mutation == 'missing_csrf_token':
+                        steps.remove(csrf)
+                    else:
+                        steps.remove(csrf)
+                        make = next(step for step in steps if step.get('name') == 'make')
+                        steps.insert(steps.index(make), csrf)
                 elif mutation.startswith('late_'):
                     target = mutation.removeprefix('late_')
                     step = next(step for step in steps if step.get('name') == target or
