@@ -5,6 +5,7 @@
 #include <limits.h>
 #ifndef _WIN32
 #include <unistd.h>
+#include <fcntl.h>
 #endif
 
 #include "KDiskCache.h"
@@ -340,6 +341,12 @@ static bool publish_scan_checkpoint(const char* path, const unsigned char* data)
 	tmp += ".XXXXXX";
 	int fd = mkstemp(&tmp[0]); // creates mode 0600 with O_EXCL
 	if (fd < 0) return false;
+	// mkstemp does not promise close-on-exec. Fail closed before any write if
+	// the descriptor cannot be marked; this is not atomic with concurrent exec.
+	int flags = fcntl(fd, F_GETFD);
+	if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
+		close(fd); unlink(tmp.c_str()); return false;
+	}
 	FILE* fp = fdopen(fd, "wb");
 	if (!fp) { close(fd); unlink(tmp.c_str()); return false; }
 	bool ok = fwrite(data, 1, scan_checkpoint_size, fp) == scan_checkpoint_size;

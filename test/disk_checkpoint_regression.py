@@ -34,7 +34,10 @@ preamble = r'''
 #include "KBootstrapCredentials.h"
 #else
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+FILE* checked_fdopen(int fd,const char*mode){assert((fcntl(fd,F_GETFD)&FD_CLOEXEC)!=0);return fdopen(fd,mode);}
+#define fdopen checked_fdopen
 #endif
 #define CACHE_DIR_MASK1 255
 #define CACHE_DIR_MASK2 255
