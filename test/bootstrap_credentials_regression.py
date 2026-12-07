@@ -6,6 +6,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -15,6 +16,8 @@ def main():
     parser.add_argument('--helper', type=pathlib.Path,
                         help='exercise an already compiled helper (for sanitizer builds)')
     args = parser.parse_args()
+    if sys.flags.optimize:
+        parser.error('Python optimization disables regression assertions; do not use -O or PYTHONOPTIMIZE')
     with tempfile.TemporaryDirectory(prefix='kangle-bootstrap-') as directory:
         base = pathlib.Path(directory)
         exe = args.helper.resolve() if args.helper else base / ('helper.exe' if os.name == 'nt' else 'helper')
@@ -23,13 +26,13 @@ def main():
                        str(ROOT / 'test/bootstrap_credentials_helper.cpp'), '-o', str(exe)]
             if os.name == 'nt':
                 command += ['-ladvapi32']
-            subprocess.run(command, check=True)
+            subprocess.run(command, check=True, timeout=120)
         sample = base / 'config-default.xml'
         sample.write_bytes((ROOT / 'etc/config-default.xml').read_bytes())
         config = base / 'config.xml'
         def run(success=True, fail=False):
             result = subprocess.run([str(exe), str(config), str(sample), 'fail' if fail else 'ok'],
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
             assert (result.returncode == 0) == success, result
             assert not result.stdout and not result.stderr, 'credential helper leaked output'
         run(success=False, fail=True)
@@ -43,7 +46,7 @@ def main():
             assert config.stat().st_mode & 0o777 == 0o600
         else:
             # Protected DACL must not grant inherited Everyone/Users access.
-            acl = subprocess.check_output(['icacls', str(config)]).decode('mbcs')
+            acl = subprocess.check_output(['icacls', str(config)], timeout=15).decode('mbcs')
             assert '(I)' not in acl and 'S-1-1-0' not in acl, acl
         run(fail=True)  # explicit credentials never touch the RNG/reset path
         assert config.read_bytes() == initial

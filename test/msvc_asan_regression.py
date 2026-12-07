@@ -27,13 +27,13 @@ def compiler_environment(vcvars):
         install = subprocess.check_output([
             str(vswhere), '-latest', '-products', '*', '-requires',
             'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-            '-property', 'installationPath'], text=True).strip()
+            '-property', 'installationPath'], text=True, timeout=30).strip()
         vcvars = Path(install) / 'VC/Auxiliary/Build/vcvars64.bat'
     if not Path(vcvars).is_file():
         raise RuntimeError('vcvars64.bat not found: ' + str(vcvars))
     output = subprocess.check_output(
         'cmd.exe /d /s /c "call "{}" >nul && set"'.format(vcvars),
-        text=True)
+        text=True, timeout=60)
     env = os.environ.copy()
     for line in output.splitlines():
         key, separator, value = line.partition('=')
@@ -46,6 +46,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vcvars', type=Path)
     args = parser.parse_args()
+    if sys.flags.optimize:
+        parser.error('Python optimization disables regression assertions; do not use -O or PYTHONOPTIMIZE')
     if os.name != 'nt':
         parser.error('MSVC ASan runner requires Windows')
     env = compiler_environment(args.vcvars)
@@ -64,7 +66,7 @@ def main():
                    '/Fo' + str(output / (name + '.obj')),
                    '/Fd' + str(output / (name + '.pdb')),
                    '/Fe' + str(exe), str(source), '/link', '/INCREMENTAL:NO']
-        subprocess.run(command + list(libraries), cwd=output, env=env, check=True)
+        subprocess.run(command + list(libraries), cwd=output, env=env, check=True, timeout=120)
         return exe
 
     # A successful build alone is not proof that the ASan runtime detects bugs.
@@ -75,18 +77,18 @@ def main():
                      'p[argc + 8] = 1; free((void*)p); return 0; }\n', encoding='utf-8')
     exe = compile_source(probe, 'asan_negative_control')
     result = subprocess.run([str(exe)], cwd=output, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
     (output / 'asan_negative_control.log').write_bytes(result.stdout)
     if result.returncode != 86 or b'AddressSanitizer: heap-buffer-overflow' not in result.stdout:
         raise RuntimeError('ASan negative control failed; inspect ' + str(output))
     print('ASan negative control: detected heap-buffer-overflow', flush=True)
 
     dav = compile_source(ROOT / 'test/dav_put_file_regression.cpp', 'dav_put_file_regression')
-    subprocess.run([str(dav)], cwd=output, env=env, check=True)
+    subprocess.run([str(dav)], cwd=output, env=env, check=True, timeout=60)
     helper = compile_source(ROOT / 'test/bootstrap_credentials_helper.cpp',
                             'bootstrap_credentials_helper', ['advapi32.lib'])
     subprocess.run([sys.executable, str(ROOT / 'test/bootstrap_credentials_regression.py'),
-                    '--helper', str(helper)], cwd=output, env=env, check=True)
+                    '--helper', str(helper)], cwd=output, env=env, check=True, timeout=120)
     print('MSVC AddressSanitizer: DAV PUT + bootstrap credentials PASS')
     print('Scope: Windows paths only; no UBSan/TSan/POSIX/leak-coverage claim')
 
