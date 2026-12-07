@@ -1,6 +1,16 @@
+#ifdef _WIN32
+#ifndef _CRT_RAND_S
+#define _CRT_RAND_S
+#endif
+#endif
 #include <string.h>
 #include <stdlib.h>
 #include <string>
+#include <stdint.h>
+#include <limits.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "KDiskCache.h"
 #include "do_config.h"
@@ -253,43 +263,118 @@ void get_index_scan_state_filename(KStringBuf& s)
 	}
 	s << "index.scan";
 }
+// Checkpoints are progress hints, not a transaction with the disk index. Reject
+// native-layout legacy files (both 20 and 24 bytes): their ABI is ambiguous.
+static const size_t scan_checkpoint_size = 36;
+static void scan_put32(unsigned char* p, uint32_t n)
+{
+	for (int i = 0; i < 4; ++i) p[i] = (unsigned char)(n >> (8 * i));
+}
+static uint32_t scan_get32(const unsigned char* p)
+{
+	uint32_t n = 0;
+	for (int i = 0; i < 4; ++i) n |= (uint32_t)p[i] << (8 * i);
+	return n;
+}
+static uint32_t scan_checksum(const unsigned char* p)
+{
+	uint32_t n = 2166136261u;
+	for (size_t i = 0; i < scan_checkpoint_size - 4; ++i) n = (n ^ p[i]) * 16777619u;
+	return n; // Accidental damage detection, NOT authentication.
+}
+static bool valid_scan_checkpoint(const index_scan_state_file_t& s)
+{
+	return s.first_index >= 0 && s.first_index <= CACHE_DIR_MASK1 + 1 &&
+		s.second_index >= 0 && s.second_index <= CACHE_DIR_MASK2 &&
+		(s.first_index != CACHE_DIR_MASK1 + 1 || s.second_index == 0) &&
+		(s.need_index_progress == 0 || s.need_index_progress == 1) &&
+		s.last_scan_time >= 0 && s.last_scan_time <= 253402300799LL;
+}
+static bool encode_scan_checkpoint(const index_scan_state_file_t& s, unsigned char* p)
+{
+	if (!valid_scan_checkpoint(s)) return false;
+	memcpy(p, "KGLSCAN1", 8);
+	scan_put32(p + 8, 1);
+	scan_put32(p + 12, (uint32_t)s.first_index);
+	scan_put32(p + 16, (uint32_t)s.second_index);
+	scan_put32(p + 20, (uint32_t)s.need_index_progress);
+	scan_put32(p + 24, (uint32_t)s.last_scan_time);
+	scan_put32(p + 28, (uint32_t)((uint64_t)s.last_scan_time >> 32));
+	scan_put32(p + 32, scan_checksum(p));
+	return true;
+}
+static bool decode_scan_checkpoint(const unsigned char* p, size_t len, index_scan_state_file_t& out)
+{
+	if (len != scan_checkpoint_size || memcmp(p, "KGLSCAN1", 8) != 0 ||
+		scan_get32(p + 8) != 1 || scan_get32(p + 32) != scan_checksum(p)) return false;
+	if (scan_get32(p + 12) > INT_MAX || scan_get32(p + 16) > INT_MAX ||
+		scan_get32(p + 20) > 1 || scan_get32(p + 28) > 58) return false;
+	index_scan_state_file_t s;
+	s.first_index = (int)scan_get32(p + 12);
+	s.second_index = (int)scan_get32(p + 16);
+	s.need_index_progress = (int)scan_get32(p + 20);
+	s.last_scan_time = (long long)((uint64_t)scan_get32(p + 24) | ((uint64_t)scan_get32(p + 28) << 32));
+	if (!valid_scan_checkpoint(s)) return false;
+	out = s;
+	return true;
+}
+// Exclusive, unpredictable same-directory temporary file; never truncate the
+// live checkpoint. No copy/delete fallback and no claim of cross-process order
+// or directory-entry power-loss durability. Unpublished crash leftovers are ignored.
+static bool publish_scan_checkpoint(const char* path, const unsigned char* data)
+{
+	std::string tmp(path);
+#ifdef _WIN32
+	unsigned int nonce[4];
+	for (int i = 0; i < 4; ++i) if (rand_s(&nonce[i]) != 0) return false;
+	char suffix[48];
+	snprintf(suffix, sizeof(suffix), ".%08x%08x%08x%08x.tmp", nonce[0], nonce[1], nonce[2], nonce[3]);
+	tmp += suffix;
+	HANDLE h = CreateFileA(tmp.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	DWORD written = 0;
+	bool ok = WriteFile(h, data, (DWORD)scan_checkpoint_size, &written, NULL) != 0 && written == scan_checkpoint_size;
+	if (ok) ok = FlushFileBuffers(h) != 0;
+	if (!CloseHandle(h)) ok = false;
+	if (ok) ok = MoveFileExA(tmp.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	if (!ok) DeleteFileA(tmp.c_str());
+#else
+	tmp += ".XXXXXX";
+	int fd = mkstemp(&tmp[0]); // creates mode 0600 with O_EXCL
+	if (fd < 0) return false;
+	FILE* fp = fdopen(fd, "wb");
+	if (!fp) { close(fd); unlink(tmp.c_str()); return false; }
+	bool ok = fwrite(data, 1, scan_checkpoint_size, fp) == scan_checkpoint_size;
+	if (ok) ok = fflush(fp) == 0;
+	if (ok) ok = fsync(fd) == 0;
+	if (fclose(fp) != 0) ok = false;
+	if (ok) ok = rename(tmp.c_str(), path) == 0;
+	if (!ok) unlink(tmp.c_str());
+#endif
+	return ok;
+}
 bool save_index_scan_state()
 {
 	KStringBuf s;
 	get_index_scan_state_filename(s);
-	KFile fp;
-	if (!fp.open(s.c_str(), fileWrite)) {
-		return false;
-	}
-	index_scan_state_file_t snapshot;
-	index_scan_state.store_to(snapshot);
-	bool result = true;
-	if (sizeof(snapshot) != fp.write((char*)&snapshot, sizeof(snapshot))) {
-		result = false;
-	}
-	fp.close();
-	return result;
+	index_scan_state_file_t sample;
+	index_scan_state.store_to(sample); // individually atomic; not a coherent snapshot
+	unsigned char data[scan_checkpoint_size];
+	return encode_scan_checkpoint(sample, data) && publish_scan_checkpoint(s.c_str(), data);
 }
 bool load_index_scan_state()
 {
 	KStringBuf s;
 	get_index_scan_state_filename(s);
-	KFile fp;
-	if (!fp.open(s.c_str(), fileRead)) {
-		return false;
-	}
+	FILE* fp = fopen(s.c_str(), "rb");
+	if (!fp) return false;
+	unsigned char data[scan_checkpoint_size + 1];
+	size_t len = fread(data, 1, sizeof(data), fp);
+	bool ok = !ferror(fp);
+	if (fclose(fp) != 0) ok = false;
 	index_scan_state_file_t file;
-	bool result = sizeof(file) == fp.read((char*)&file, sizeof(file));
-	fp.close();
-	if (!result) {
-		return false;
-	}
-	// A corrupt or truncated checkpoint must not seed an out-of-range scan.
-	if (file.first_index < 0 || file.first_index > CACHE_DIR_MASK1 ||
-		file.second_index < 0 || file.second_index > CACHE_DIR_MASK2) {
-		return false;
-	}
-	index_scan_state.load_from(file);
+	if (!ok || !decode_scan_checkpoint(data, len, file)) return false;
+	index_scan_state.load_from(file); // startup only, before scanner admission
 	return true;
 }
 int get_index_scan_progress()
@@ -525,9 +610,8 @@ void recreate_index_dir(const char* cache_dir)
 	list_dir(cache_dir, create_file_index, (void*)cache_dir);
 	clean_disk_orphan_files(cache_dir);
 }
-/* The scan cursor lives in one shared atomic state, so every checkpoint save
- * publishes exactly the cursor this loop has reached. Passing the cursor by
- * reference would let the checkpoint write a stale value owned by the caller. */
+/* The shared atomic fields avoid data races; checkpoint samples can still mix
+ * concurrent transitions. They are restart hints, never index commit barriers. */
 bool recreate_index(const char* path, KTimeMatch* tm = NULL)
 {
 	KStringBuf s;

@@ -57,8 +57,9 @@ struct KHttpObjectFileHeader
 	KHttpObjectBodyData body;
 };
 #pragma pack(pop)
-/* On-disk layout of index.scan. It is written as a plain snapshot so that a
- * concurrent reader never observes a torn mix of checkpoint fields. */
+/* In-memory checkpoint sample, NOT an on-disk ABI or a coherent multi-field
+ * snapshot. Atomic loads prevent data races, not concurrent state transitions.
+ * index.scan uses an explicitly encoded, versioned format (see KDiskCache.cpp). */
 struct index_scan_state_file_t
 {
 	int first_index;
