@@ -12,6 +12,10 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+import sys
+
+if sys.flags.optimize:
+    raise SystemExit('async_download_regression requires assertions; do not use -O/PYTHONOPTIMIZE')
 
 ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / "src/KSimulateRequest.cpp").read_text(encoding="utf-8")
@@ -28,13 +32,23 @@ def function(name):
 
 
 code = r'''
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <sstream>
 #include <fstream>
-#include <random>
+#include "KBootstrapCredentials.h"
+bool rng_failed=false;
+namespace download_test {
+bool random_bytes(unsigned char* out, size_t size) {
+    return !rng_failed && kbootstrap::random_bytes(out,size);
+}
+}
+#define kbootstrap download_test
 #include <fcntl.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -103,9 +117,12 @@ struct KWStream {
     int write_all(const char* b, int n) {return write(b,n)==n ? KGL_OK : STREAM_WRITE_FAILED;}
 };
 struct KGzipDecompress : KWStream {
-    KGzipDecompress(bool, KWStream*, bool) {assert(false);}
-    int write(const char*, int) override {return -1;}
-    int write_end(int n) override {return n;}
+    bool failed;
+    KWStream* owner;
+    KGzipDecompress(bool, KWStream* stream, bool): failed(true), owner(stream) {}
+    ~KGzipDecompress() {delete owner;}
+    int write(const char* b, int n) override {return owner->write(b,n);}
+    int write_end(int n) override {owner->write_end(n); return failed ? STREAM_WRITE_FAILED : n;}
 };
 '''
 stream = (ROOT / "include/KFileStream.h").read_text(encoding="utf-8")
@@ -132,10 +149,20 @@ char* make_http_time(time_t, char* buf, size_t) { buf[0]=0; return buf; }
 KHttpHeader* new_http_header(const char*, int, const char*, int) {return new KHttpHeader;}
 void xfree_header(KHttpHeader* h) {delete h;}
 int response_code = 200, completion = 1;
+bool decode_failed=false;
 std::string temporary;
 int kgl_simuate_http_request(kgl_async_http* ctx, kfiber** fiber) {
     auto dw = static_cast<async_download_worker*>(ctx->arg);
-    assert(ctx->header_finish(ctx->arg, 200, 8)==0);
+    dw->gzip=decode_failed;
+    int header_result=ctx->header_finish(ctx->arg, 200, 8);
+    temporary=dw->temporary_file;
+    if (rng_failed) {
+        assert(header_result==1 && !dw->st && temporary.empty());
+        assert(ctx->body(ctx->arg,nullptr,0)==0);
+        *fiber=nullptr;
+        return 0;
+    }
+    assert(header_result==0);
     dw->code = response_code;
     temporary = dw->temporary_file;
     assert(ctx->body(ctx->arg, "new data", 8)==0);
@@ -200,7 +227,35 @@ int main() {
     { KFileStream stream; assert(!stream.open_exclusive("occupied.tmp")); }
     assert(read_file("occupied.tmp")=="untouched");
     assert(unlink("occupied.tmp")==0);
-    puts("PASS: overlapping workers own independent staging and exclusive open preserves existing files");
+    { KFileStream stream;
+      assert(stream.open_exclusive("owner.tmp"));
+      assert(!stream.open_exclusive("leak.tmp"));
+      assert(stream.write("owned",5)==5);
+      assert(stream.write_end(KGL_OK)==KGL_OK);
+    }
+    assert(read_file("owner.tmp")=="owned");
+    assert(stat("leak.tmp",&stage)!=0);
+    assert(unlink("owner.tmp")==0);
+    async_download_worker rejected{};
+    rejected.save_file="missing-parent/download.dat";
+    assert(async_download_header_finish(&rejected,200,8)==1);
+    assert(!rejected.st && rejected.temporary_file.empty());
+    assert(read_file("download.dat")=="winner2");
+#ifdef _WIN32
+    if (CreateSymbolicLinkA("link.tmp","download.dat",0x2)) {
+        KFileStream stream;
+        assert(!stream.open_exclusive("link.tmp"));
+        assert(read_file("download.dat")=="winner2");
+        assert(DeleteFileA("link.tmp"));
+        puts("PASS: existing symlink is not followed or overwritten");
+    } else puts("SKIP: Windows symlink creation unavailable");
+#else
+    assert(symlink("download.dat","link.tmp")==0);
+    {KFileStream stream; assert(!stream.open_exclusive("link.tmp"));}
+    assert(read_file("download.dat")=="winner2");
+    assert(unlink("link.tmp")==0);
+#endif
+    puts("PASS: overlapping workers, existing handle and open failure preserve ownership");
     { std::ofstream f("download.dat", std::ios::binary); f << "old data"; }
 #ifdef _WIN32
     HANDLE lock = CreateFileA("download.dat", GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_WRITE,
@@ -215,12 +270,15 @@ int main() {
 #else
     puts("SKIP: deny-delete sharing requires Windows");
 #endif
-    response_code=200; completion=0; expected_status=1200; expected_bytes="old data";
+    response_code=200; completion=1; expected_status=1200; expected_bytes="old data";
+    rng_failed=true; download(); rng_failed=false;
+    decode_failed=true; download(); decode_failed=false;
+    completion=0;
     download();
     completion=1; expected_status=200; expected_bytes="new data";
     download();
     assert(unlink("download.dat")==0);
-    puts("PASS: incomplete download +1000 and successful publication callback controls");
+    puts("PASS: RNG failure, decoder-failure adapter, incomplete +1000 and successful callback controls");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="kangle-download-") as temp:
@@ -228,5 +286,6 @@ with tempfile.TemporaryDirectory(prefix="kangle-download-") as temp:
     exe = Path(temp) / ("download.exe" if os.name == "nt" else "download")
     cpp.write_text(code, encoding="utf-8")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++11", "-Wall", "-Wextra",
-                    str(cpp), "-o", str(exe)], check=True)
-    subprocess.run([str(exe)], cwd=temp, check=True)
+                    "-I", str(ROOT / "include"), str(cpp), "-o", str(exe)] +
+                   (["-ladvapi32"] if os.name == "nt" else []), check=True, timeout=120)
+    subprocess.run([str(exe)], cwd=temp, check=True, timeout=30)

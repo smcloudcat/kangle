@@ -11,7 +11,7 @@
 #include "KAccessDsoSupport.h"
 #include "HttpFiber.h"
 #include "KDefer.h"
-#include <random>
+#include "KBootstrapCredentials.h"
 #define ASYNC_DOWNLOAD_TMP_EXT ".tmp"
 #ifdef ENABLE_SIMULATE_HTTP
 int skip_access_request(void* arg, int got) {
@@ -234,11 +234,20 @@ int WINAPI async_download_header_finish(void* arg, uint16_t status_code, int64_t
 		fs->last_modified = dw->last_modified;
 		// Randomness reduces collisions; exclusive creation owns the staging
 		// file. Never reopen it or truncate another in-flight download's file.
-		std::random_device random;
 		for (int attempt = 0; attempt < 64; ++attempt) {
-			char suffix[80];
-			snprintf(suffix, sizeof(suffix), ASYNC_DOWNLOAD_TMP_EXT "-%08x%08x",
-				(unsigned)random(), (unsigned)random());
+			unsigned char random[16];
+			if (!kbootstrap::random_bytes(random, sizeof(random))) {
+				delete fs;
+				return 1;
+			}
+			char suffix[sizeof(ASYNC_DOWNLOAD_TMP_EXT) + 33];
+			memcpy(suffix, ASYNC_DOWNLOAD_TMP_EXT "-", sizeof(ASYNC_DOWNLOAD_TMP_EXT));
+			const char hex[] = "0123456789abcdef";
+			for (size_t i = 0; i < sizeof(random); ++i) {
+				suffix[sizeof(ASYNC_DOWNLOAD_TMP_EXT) + 2 * i] = hex[random[i] >> 4];
+				suffix[sizeof(ASYNC_DOWNLOAD_TMP_EXT) + 2 * i + 1] = hex[random[i] & 15];
+			}
+			suffix[sizeof(suffix) - 1] = '\0';
 			KStringBuf filename;
 			filename << dw->save_file << suffix;
 			if (fs->open_exclusive(filename.c_str())) {
