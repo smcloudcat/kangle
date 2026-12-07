@@ -24,9 +24,17 @@ async function flush_module() {
     if (props.vh) {
         params.vh = props.vh;
     }
-    const json = await whm_get('list_available_named_module', params);
-    if (id === requestId) {
-        modules.value = json.result?.[props.type === 0 ? 'acl' : 'mark'] ?? [];
+    try {
+        const json = await whm_get('list_available_named_module', params);
+        if (id === requestId) {
+            modules.value = json.result?.[props.type === 0 ? 'acl' : 'mark'] ?? [];
+        }
+    } catch {
+        // A failed request leaves the current scope empty; scope changes can retry.
+        // Ignore failures from older requests, just as we ignore their results.
+        if (id === requestId) {
+            modules.value = [];
+        }
     }
 }
 

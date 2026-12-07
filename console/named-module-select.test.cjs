@@ -115,6 +115,44 @@ test('mark selection passes virtual-host scope and tolerates absent arrays', asy
     empty.app.unmount();
 });
 
+test('mounted and watched request failures stay empty and allow a subsequent retry', async () => {
+    let calls = 0;
+    const view = mount({ access: 'request', type: 0 }, async () => {
+        calls += 1;
+        if (calls < 3) throw new Error('network unavailable');
+        return { result: { mark: [{ name: 'recovered', module: 'header' }] } };
+    });
+    const options = () => view.find('select').children.filter((el) => el.type === 'option').map((el) => el.props.value);
+    await settle();
+    assert.equal(calls, 1);
+    assert.deepEqual(options(), ['']);
+    view.state.vh = 'retry.test';
+    await settle();
+    assert.equal(calls, 2);
+    assert.deepEqual(options(), ['']);
+    view.state.type = 1;
+    await settle();
+    assert.equal(calls, 3);
+    assert.deepEqual(options(), ['', 'recovered']);
+    view.find('select').props.onChange({ target: { value: 'recovered' } });
+    assert.deepEqual(view.selected, [{ name: 'recovered', module: 'header' }]);
+    view.app.unmount();
+});
+
+test('an older rejected request cannot erase the successful current scope', async () => {
+    const pending = [];
+    const view = mount({ access: 'request', type: 0 }, () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+    view.state.vh = 'current.test';
+    await vue.nextTick();
+    pending[1].resolve({ result: { acl: [{ name: 'current', module: 'ip' }] } });
+    await settle();
+    pending[0].reject(new Error('old request failed'));
+    await settle();
+    const options = view.find('select').children.filter((el) => el.type === 'option').map((el) => el.props.value);
+    assert.deepEqual(options, ['', 'current']);
+    view.app.unmount();
+});
+
 test('scope changes reload options and discard an older in-flight response', async () => {
     const pending = [];
     const view = mount({ access: 'request', type: 0 }, (...args) => new Promise((resolve) => pending.push({ args, resolve })));
