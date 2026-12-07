@@ -20,7 +20,7 @@ import time
 from runtime_fixture import copy_server, stop_server
 
 
-def request(port, host, path='/info', authorization=None, target=None):
+def request(port, host, path='/config', authorization=None, target=None):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
     try:
         # Keep the connection destination independent from the test authority.
@@ -80,7 +80,7 @@ def main():
                     if time.monotonic() >= deadline:
                         raise AssertionError('isolated management listener did not start')
 
-            def expect(host, status, path='/info', auth=None, target=None):
+            def expect(host, status, path='/config', auth=None, target=None):
                 nonlocal checks
                 actual = request(port, host, path, auth, target)
                 # Never include headers/config/body (which may contain secrets).
@@ -102,9 +102,17 @@ def main():
             # Absolute-form's authority must not be hidden by a local Host.
             local = 'localhost:%d' % port
             evil = 'evil.test:%d' % port
-            expect(evil, 401, target='http://%s/info' % evil)
-            expect(evil, 200, auth=credential, target='http://%s/info' % evil)
-            expect(local, 400, target='http://%s/info' % evil)
+            expect(evil, 401, target='http://%s/config' % evil)
+            expect(evil, 200, auth=credential, target='http://%s/config' % evil)
+            # The real parser rejects inconsistent authorities by closing the
+            # connection (some transports may emit 400). Never count auth/routing
+            # success as a valid rejection of an inconsistent request.
+            try:
+                status = request(port, local, target='http://%s/config' % evil)
+            except http.client.RemoteDisconnected:
+                status = 400
+            assert status == 400, 'inconsistent absolute authority was not rejected'
+            checks += 1
             print('management Host service regression: PASS (%d real HTTP checks)' % checks)
         finally:
             if proc is not None:
