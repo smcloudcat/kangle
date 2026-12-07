@@ -38,6 +38,7 @@ code = r'''
 #define _WIN32_WINNT 0x0600
 #endif
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
