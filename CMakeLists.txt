@@ -218,12 +218,19 @@ if (NOT (CMAKE_SYSTEM_NAME MATCHES "Windows"))
 endif()
 #message(STATUS "kangle link libs ${KANGLE_LIBS} http_libs ${KHTTPD_LIBS} ${KASYNC_LIBS}")
 target_link_libraries(kangle ${KANGLE_LIBS})
-if(KANGLE_SHARED_SQLITE)
+# FindSQLite3 may expose an UNKNOWN imported .lib target on Windows.  Its
+# TARGET_FILE is then the import library, not the runtime DLL.
+if(WIN32 AND SQLite3_FOUND AND EXISTS "${KANGLE_SQLITE_ROOT}/bin/sqlite3.dll")
+    set(KANGLE_SQLITE_RUNTIME "${KANGLE_SQLITE_ROOT}/bin/sqlite3.dll")
+elseif(KANGLE_SHARED_SQLITE)
+    set(KANGLE_SQLITE_RUNTIME "$<TARGET_FILE:SQLite::SQLite3>")
+endif()
+if(KANGLE_SQLITE_RUNTIME)
     add_custom_command(TARGET kangle POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:SQLite::SQLite3>" "$<TARGET_FILE_DIR:kangle>"
+            "${KANGLE_SQLITE_RUNTIME}" "$<TARGET_FILE_DIR:kangle>"
         VERBATIM)
-    install(FILES "$<TARGET_FILE:SQLite::SQLite3>" DESTINATION bin)
+    install(FILES "${KANGLE_SQLITE_RUNTIME}" DESTINATION bin)
 endif()
 if (NOT HTTP_PROXY) 
     add_executable(extworker ${EXTWORKER_SOURCE_FILES})
@@ -264,8 +271,68 @@ if (BUILD_TESTING)
     add_library(api_functional_fixture MODULE test/api_functional_fixture.cpp)
     set_property(TARGET api_functional_fixture PROPERTY PREFIX "")
     target_include_directories(api_functional_fixture PRIVATE ${KANGLE_INCLUDE_DIR})
+    if (CMAKE_VERSION VERSION_LESS "3.12")
+        find_package(PythonInterp 3.7 REQUIRED)
+    else()
+        find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
+        set(PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
+    endif()
+    set(KANGLE_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/test/ctest_runner.py")
+    add_test(NAME test_kangle
+        COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"
+            --source "${CMAKE_CURRENT_SOURCE_DIR}"
+            --work-dir "${CMAKE_CURRENT_BINARY_DIR}/Testing/kangle"
+            --kangle "$<TARGET_FILE:kangle>")
+    set_tests_properties(test_kangle PROPERTIES TIMEOUT 240 LABELS "integration")
+
+    option(KANGLE_ENABLE_HTTP_PROTOCOL_TESTS "Enable HTTP/TLS regressions requiring Python h2 and OpenSSL CLI" OFF)
+    if (KANGLE_ENABLE_HTTP_PROTOCOL_TESTS)
+        execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c "import h2, h2.config, h2.connection, h2.events; assert tuple(int(n) for n in h2.__version__.split('.')[:2]) >= (3, 2)"
+            RESULT_VARIABLE KANGLE_H2_RESULT)
+        find_program(KANGLE_OPENSSL_EXECUTABLE NAMES openssl)
+        if (NOT KANGLE_H2_RESULT EQUAL 0 OR NOT KANGLE_OPENSSL_EXECUTABLE)
+            message(FATAL_ERROR "HTTP protocol tests require Python h2>=3.2 and the OpenSSL CLI")
+        endif()
+        add_test(NAME test_kangle_http_protocol
+            COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"
+                --source "${CMAKE_CURRENT_SOURCE_DIR}"
+                --work-dir "${CMAKE_CURRENT_BINARY_DIR}/Testing/kangle"
+                --kangle "$<TARGET_FILE:kangle>"
+                --http-protocol --openssl "${KANGLE_OPENSSL_EXECUTABLE}")
+        set_tests_properties(test_kangle_http_protocol PROPERTIES TIMEOUT 600 LABELS "integration;http;tls")
+    endif()
+
+    # The historical Go suite binds fixed ports (including wildcard listeners),
+    # needs Go modules and every helper target, and is not a portable smoke test.
+    option(KANGLE_ENABLE_LEGACY_GO_TESTS "Opt in to the fixed-port legacy Go integration suite" OFF)
+    if (KANGLE_ENABLE_LEGACY_GO_TESTS)
+        if (HTTP_PROXY)
+            message(FATAL_ERROR "Legacy Go tests require a non-HTTP_PROXY build")
+        endif()
+        find_program(KANGLE_GO_EXECUTABLE NAMES go)
+        if (NOT KANGLE_GO_EXECUTABLE)
+            message(FATAL_ERROR "Legacy Go tests require Go and its module dependencies")
+        endif()
+        set(KANGLE_LEGACY_WEBDAV_CLIENT "" CACHE FILEPATH
+            "Prebuilt webdav_client_example helper required by the legacy Go suite")
+        if (NOT EXISTS "${KANGLE_LEGACY_WEBDAV_CLIENT}")
+            message(FATAL_ERROR "Legacy Go tests require KANGLE_LEGACY_WEBDAV_CLIENT: this tree has no webdav_client_example target")
+        endif()
+        add_test(NAME test_kangle_legacy_go
+            COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"
+                --source "${CMAKE_CURRENT_SOURCE_DIR}"
+                --work-dir "${CMAKE_CURRENT_BINARY_DIR}/Testing/kangle"
+                --kangle "$<TARGET_FILE:kangle>" --legacy-go "${KANGLE_GO_EXECUTABLE}"
+                --child "$<TARGET_FILE:test_child>"
+                --artifact "$<TARGET_FILE:extworker>"
+                --artifact "$<TARGET_FILE:testdso>"
+                --artifact "$<TARGET_FILE:vhs_sqlite>"
+                --artifact "$<TARGET_FILE:webdav>"
+                --artifact "${KANGLE_LEGACY_WEBDAV_CLIENT}")
+        set_tests_properties(test_kangle_legacy_go PROPERTIES
+            TIMEOUT 960 RUN_SERIAL TRUE LABELS "integration;legacy;fixed-ports")
+    endif()
 endif()
-add_test(NAME "test_kangle" COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test.sh)
 set(CPACK_SOURCE_IGNORE_FILES "${PROJECT_BINARY_DIR};/.git/;.gitignore;/.vscode;/var;/test/bin;/test/cache;/test/var;/test/tmp;/test/ext;/test/webadmin")
 install(TARGETS kangle
      RUNTIME DESTINATION bin 

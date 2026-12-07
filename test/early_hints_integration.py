@@ -7,8 +7,6 @@ Uses isolated loopback listeners. Keeps logs and configuration for inspection.
 import collections
 import os
 import select
-import shutil
-import signal
 import socket
 import socketserver
 import ssl
@@ -17,7 +15,7 @@ import sys
 import tempfile
 import threading
 import time
-from runtime_fixture import copy_runtime
+from runtime_fixture import copy_server, stop_server
 
 import h2.config
 import h2.connection
@@ -283,8 +281,7 @@ def run(binary):
     try:
         for name in ['etc', 'ext', 'bin', 'var', 'tmp', 'log', 'www']:
             os.makedirs(root+'/'+name)
-        shutil.copy2(binary, root+'/bin/kangle')
-        copy_runtime(binary, root+'/bin')
+        server_binary = copy_server(binary, root+'/bin')
         for handler in [HttpOrigin, H2Origin]:
             server = Server(('127.0.0.1', 0), handler)
             servers.append(server)
@@ -304,7 +301,7 @@ def run(binary):
         with open(root+'/etc/config.xml', 'w') as output:
             output.write(cfg+'</config>')
         log = open(root+'/console.log', 'wb')
-        proc = subprocess.Popen([root+'/bin/kangle', '-n', '-g'], stdout=log, stderr=log)
+        proc = subprocess.Popen([server_binary, '-n', '-g'], stdout=log, stderr=log)
         for _ in range(100):
             try:
                 socket.create_connection(('127.0.0.1', frontend), timeout=.1).close()
@@ -461,12 +458,7 @@ def run(binary):
         for cn in clients:
             cn.close()
         if proc:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+            stop_server(proc, server_binary, timeout=5)
         for server in servers:
             server.shutdown()
             server.server_close()
