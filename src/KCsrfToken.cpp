@@ -1,6 +1,7 @@
 #include "KCsrfToken.h"
 #include "KBootstrapCredentials.h"
 #include "KSha256.h"
+#include <errno.h>
 #include <atomic>
 #include <string>
 #include <string.h>
@@ -8,10 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _WIN32
+#include <aclapi.h>
 #include <io.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #else
+#include <pthread.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -25,7 +28,36 @@ const size_t kNonceSize = 16;
 
 std::atomic<bool> g_ready(false);
 unsigned char g_secret[kSecretSize];
-std::string g_secret_path;
+#ifdef _WIN32
+struct InitMutex {
+	CRITICAL_SECTION value;
+	InitMutex() { InitializeCriticalSection(&value); }
+	~InitMutex() { DeleteCriticalSection(&value); }
+};
+InitMutex g_init_mutex;
+#else
+pthread_mutex_t g_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+class InitLock {
+public:
+	InitLock() {
+#ifdef _WIN32
+		EnterCriticalSection(&g_init_mutex.value);
+#else
+		pthread_mutex_lock(&g_init_mutex);
+#endif
+	}
+	~InitLock() {
+#ifdef _WIN32
+		LeaveCriticalSection(&g_init_mutex.value);
+#else
+		pthread_mutex_unlock(&g_init_mutex);
+#endif
+	}
+private:
+	InitLock(const InitLock&) = delete;
+	InitLock& operator=(const InitLock&) = delete;
+};
 
 void to_hex(const unsigned char* data, size_t len, char* out)
 {
@@ -66,63 +98,126 @@ bool constant_time_equal(const unsigned char* a, const unsigned char* b, size_t 
 	return diff == 0;
 }
 
-bool make_secret_path(const char* base_dir)
+bool make_secret_path(const char* base_dir, std::string& path)
 {
 	if (base_dir == NULL || *base_dir == 0) return false;
-	std::string path(base_dir);
-	if (path.empty()) return false;
+	path = base_dir;
 	char last = path[path.size() - 1];
-	if (last != '/' && last != '\\') {
-		path += '/';
-	}
+	if (last != '/' && last != '\\') path += '/';
 	path += ".csrf_secret";
-	g_secret_path = path;
 	return true;
 }
 
-bool read_secret_file()
-{
+enum SecretResult { SECRET_OK, SECRET_MISSING, SECRET_READONLY, SECRET_ERROR };
+
 #ifdef _WIN32
-	int fd = _open(g_secret_path.c_str(), _O_RDONLY | _O_BINARY);
-	if (fd < 0) return false;
-	int got = _read(fd, g_secret, (unsigned int)kSecretSize);
-	int extra = (got == (int)kSecretSize) ? _read(fd, g_secret, 1) : 0;
-	_close(fd);
-	return got == (int)kSecretSize && extra == 0;
-#else
-	int fd = open(g_secret_path.c_str(), O_RDONLY | O_CLOEXEC);
-	if (fd < 0) return false;
-	ssize_t got = read(fd, g_secret, kSecretSize);
-	char probe = 0;
-	ssize_t extra = (got == (ssize_t)kSecretSize) ? read(fd, &probe, 1) : 0;
-	close(fd);
-	return got == (ssize_t)kSecretSize && extra == 0;
+// Refuse keys readable by principals other than owner, SYSTEM and admins.
+// The installation directory must itself remain administrator-controlled.
+bool private_handle(HANDLE file)
+{
+	PSECURITY_DESCRIPTOR sd = NULL;
+	PSID owner = NULL;
+	PACL acl = NULL;
+	if (GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION |
+		DACL_SECURITY_INFORMATION, &owner, NULL, &acl, NULL, &sd) != ERROR_SUCCESS)
+		return false;
+	BYTE system[SECURITY_MAX_SID_SIZE], admins[SECURITY_MAX_SID_SIZE];
+	DWORD system_size = sizeof(system), admins_size = sizeof(admins);
+	PSID owner_rights = NULL;
+	bool ok = owner && acl && ConvertStringSidToSidA("S-1-3-4", &owner_rights) &&
+		CreateWellKnownSid(WinLocalSystemSid, NULL, system, &system_size) &&
+		CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins, &admins_size);
+	for (DWORD i = 0; ok && i < acl->AceCount; ++i) {
+		void* entry = NULL;
+		if (!GetAce(acl, i, &entry)) { ok = false; break; }
+		ACE_HEADER* header = (ACE_HEADER*)entry;
+		if (header->AceFlags & INHERIT_ONLY_ACE) continue;
+		if (header->AceType == ACCESS_DENIED_ACE_TYPE) continue;
+		if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) { ok = false; break; }
+		PSID sid = (PSID)&((ACCESS_ALLOWED_ACE*)entry)->SidStart;
+		ok = EqualSid(sid, owner) || EqualSid(sid, system) || EqualSid(sid, admins) ||
+			EqualSid(sid, owner_rights);
+	}
+	if (owner_rights) LocalFree(owner_rights);
+	LocalFree(sd);
+	return ok;
+}
 #endif
+
+SecretResult read_secret_file(const std::string& path, unsigned char* secret)
+{
+	unsigned char candidate[kSecretSize + 1];
+#ifdef _WIN32
+	HANDLE file = CreateFileA(path.c_str(), GENERIC_READ | READ_CONTROL,
+		FILE_SHARE_READ, NULL, OPEN_EXISTING,
+		FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_FILE_NOT_FOUND ? SECRET_MISSING : SECRET_ERROR;
+	BY_HANDLE_FILE_INFORMATION info;
+	DWORD got = 0;
+	bool ok = GetFileInformationByHandle(file, &info) &&
+		!(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+		info.nNumberOfLinks == 1 && private_handle(file) &&
+		ReadFile(file, candidate, sizeof(candidate), &got, NULL) && got == kSecretSize;
+	ok = CloseHandle(file) && ok;
+#else
+	int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0) {
+		if (errno != ENOENT) return SECRET_ERROR;
+		struct stat entry;
+		// A dangling symlink is an existing unsafe entry, not an absent key.
+		return lstat(path.c_str(), &entry) < 0 && errno == ENOENT
+			? SECRET_MISSING : SECRET_ERROR;
+	}
+	struct stat st;
+	bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+		st.st_uid == geteuid() && (st.st_mode & 077) == 0;
+	size_t done = 0;
+	while (ok && done < sizeof(candidate)) {
+		ssize_t n = read(fd, candidate + done, sizeof(candidate) - done);
+		if (n < 0 && errno == EINTR) continue;
+		if (n < 0) { ok = false; break; }
+		if (n == 0) break;
+		done += (size_t)n;
+	}
+	ok = close(fd) == 0 && ok && done == kSecretSize;
+#endif
+	if (!ok) return SECRET_ERROR;
+	memcpy(secret, candidate, kSecretSize);
+	return SECRET_OK;
 }
 
-/* Exclusive create avoids two workers generating different secrets at once.
- * A loser re-reads the winner's file instead of overwriting it. */
-bool create_secret_file()
+// Write a private, fully flushed temporary file before a no-replace publish.
+// No worker ever observes a partially-written final file. A failed publish
+// does not authorize a credential fallback (except an explicitly read-only FS).
+SecretResult create_secret_file(const std::string& path)
 {
-	unsigned char candidate[kSecretSize];
-	if (!kbootstrap::random_bytes(candidate, sizeof(candidate))) return false;
+	unsigned char candidate[kSecretSize], suffix[16];
+	if (!kbootstrap::random_bytes(candidate, sizeof(candidate)) ||
+		!kbootstrap::random_bytes(suffix, sizeof(suffix))) return SECRET_ERROR;
+	char suffix_hex[sizeof(suffix) * 2 + 1];
+	to_hex(suffix, sizeof(suffix), suffix_hex);
+	std::string temporary = path + ".tmp-" + suffix_hex;
+	if (!kbootstrap::private_create(temporary,
+		std::string((const char*)candidate, sizeof(candidate)))) {
 #ifdef _WIN32
-	int fd = _open(g_secret_path.c_str(),
-		_O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-	if (fd < 0) return false;
-	int written = _write(fd, candidate, (unsigned int)kSecretSize);
-	_close(fd);
-	if (written != (int)kSecretSize) return false;
+		return GetLastError() == ERROR_WRITE_PROTECT ? SECRET_READONLY : SECRET_ERROR;
 #else
-	int fd = open(g_secret_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-	if (fd < 0) return false;
-	ssize_t written = write(fd, candidate, kSecretSize);
-	int sync_result = fsync(fd);
-	close(fd);
-	if (written != (ssize_t)kSecretSize || sync_result != 0) return false;
+		return errno == EROFS ? SECRET_READONLY : SECRET_ERROR;
 #endif
-	memcpy(g_secret, candidate, sizeof(candidate));
-	return true;
+	}
+#ifdef _WIN32
+	bool ok = MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH) != 0;
+	DWORD error = GetLastError();
+	DeleteFileA(temporary.c_str());
+	return ok || error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS
+		? SECRET_OK : SECRET_ERROR;
+#else
+	bool ok = link(temporary.c_str(), path.c_str()) == 0;
+	int error = errno;
+	unlink(temporary.c_str());
+	return ok || error == EEXIST ? SECRET_OK : SECRET_ERROR;
+#endif
 }
 
 } // namespace
@@ -130,24 +225,32 @@ bool create_secret_file()
 bool csrf_token_init(const char* base_dir, const char* admin_user, const char* password)
 {
 	if (g_ready.load()) return true;
-	// Two threads may race here; both then read the same exclusively-created
-	// secret file, so the result is identical. No lock is needed for that.
-	if (make_secret_path(base_dir) && (read_secret_file() ||
-		create_secret_file() || read_secret_file())) {
-		g_ready.store(true);
-		return true;
+	InitLock lock;
+	if (g_ready.load()) return true;
+	std::string path;
+	if (!make_secret_path(base_dir, path)) return false;
+	unsigned char secret[kSecretSize];
+	SecretResult result = read_secret_file(path, secret);
+	if (result == SECRET_MISSING) {
+		SecretResult created = create_secret_file(path);
+		result = read_secret_file(path, secret);
+		if (result == SECRET_MISSING && created == SECRET_READONLY) {
+			// Only an explicitly read-only filesystem with no existing key may
+			// use this deterministic compatibility mode. EACCES, malformed keys,
+			// insecure permissions and I/O failures must never select a new key.
+			if (admin_user == NULL || password == NULL || !*password) return false;
+			std::string material = "kangle-csrf-v1:";
+			material += admin_user;
+			material += ':';
+			material += password;
+			ksha256(material.data(), material.size(), secret);
+			result = SECRET_OK;
+		}
 	}
-	// A read-only installation directory must not break management writes. Fall
-	// back to a key derived from the configured admin credential, which every
-	// worker computes identically; changing the password rotates the key.
-	if (admin_user == NULL || password == NULL) return false;
-	std::string material = "kangle-csrf-v1:";
-	material += admin_user;
-	material += ':';
-	material += password;
-	unsigned char derived[32];
-	ksha256(material.data(), material.size(), derived);
-	memcpy(g_secret, derived, sizeof(derived));
+	if (result != SECRET_OK) return false;
+	// Immutable for this process after release publication. Credential changes
+	// do not rotate this key; persistent keys also survive process restarts.
+	memcpy(g_secret, secret, sizeof(secret));
 	g_ready.store(true);
 	return true;
 }
