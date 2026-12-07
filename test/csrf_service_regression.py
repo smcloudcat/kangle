@@ -36,7 +36,7 @@ def request(port, method, path, host, headers=None):
         conn.endheaders()
         response = conn.getresponse()
         body = response.read()
-        return response.status, body
+        return response.status, body, dict((k.lower(), v) for k, v in response.getheaders())
     finally:
         conn.close()
 
@@ -86,8 +86,10 @@ def main():
                 assert condition, message
                 checks += 1
 
-            status, body = request(port, 'GET', '/csrf_token', authority)
+            status, body, response_headers = request(port, 'GET', '/csrf_token', authority)
             expect(status == 200, 'token endpoint status %d' % status)
+            expect('no-store' in response_headers.get('cache-control', '').lower(),
+                   'token endpoint must prohibit caching')
             token = json.loads(body.decode('utf-8'))['token']
             expect(isinstance(token, str) and len(token) > 20, 'token shape')
             secret = root / '.csrf_secret'
@@ -95,32 +97,38 @@ def main():
 
             whm = '/core.whm?whm_call=info&format=json'
             # Browser-originated write without a token is refused.
-            status, _ = request(port, 'POST', whm, authority,
+            status, _, response_headers = request(port, 'POST', whm, authority,
                                 {'Origin': origin, 'Authorization': credential})
             expect(status == 403, 'browser POST without token: %d' % status)
+            expect(response_headers.get('x-kangle-csrf-rejected') == '1',
+                   'missing-token rejection must explicitly allow one safe retry')
             # A forged token is refused.
-            status, _ = request(port, 'POST', whm, authority,
+            status, _, response_headers = request(port, 'POST', whm, authority,
                                 {'Origin': origin, 'Authorization': credential,
                                  'X-CSRF-Token': '1.00.00'})
             expect(status == 403, 'browser POST with forged token: %d' % status)
+            expect(response_headers.get('x-kangle-csrf-rejected') == '1',
+                   'forged-token rejection must carry pre-dispatch marker')
             # A real token is accepted (the call itself may still fail).
-            status, _ = request(port, 'POST', whm, authority,
+            status, _, response_headers = request(port, 'POST', whm, authority,
                                 {'Origin': origin, 'Authorization': credential,
                                  'X-CSRF-Token': token})
             expect(status != 403, 'browser POST with valid token: %d' % status)
             # Headerless automation keeps working without a token.
-            status, _ = request(port, 'POST', whm, authority,
+            status, _, response_headers = request(port, 'POST', whm, authority,
                                 {'Authorization': credential})
             expect(status != 403, 'headerless POST: %d' % status)
             # Reads do not need a token even when a browser sends Origin.
-            status, _ = request(port, 'GET', whm, authority,
+            status, _, response_headers = request(port, 'GET', whm, authority,
                                 {'Origin': origin, 'Authorization': credential})
             expect(status != 403, 'browser GET: %d' % status)
             # Cross-site origin is still rejected before the token check.
-            status, _ = request(port, 'POST', whm, authority,
+            status, _, response_headers = request(port, 'POST', whm, authority,
                                 {'Origin': 'http://evil.test', 'Authorization': credential,
                                  'X-CSRF-Token': token})
             expect(status == 403, 'cross-site POST: %d' % status)
+            expect('x-kangle-csrf-rejected' not in response_headers,
+                   'cross-site/business denial must not advertise safe token retry')
             print('CSRF service regression: PASS (%d real HTTP checks)' % checks)
         finally:
             if proc is not None:

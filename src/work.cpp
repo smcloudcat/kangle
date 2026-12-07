@@ -603,6 +603,9 @@ KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 	}
 	if (manage_api_write_needs_csrf(rq) && manage_request_has_browser_metadata(rq) &&
 		!manage_csrf_token_ok(rq)) {
+		// Only this pre-dispatch rejection is safe for the console to replay.
+		// A generic 403 may come from an already-dispatched business operation.
+		rq->response_header(_KS("X-Kangle-CSRF-Rejected"), _KS("1"));
 		return send_error2(rq, STATUS_FORBIDEN, "missing or invalid CSRF token");
 	}
 	// Query parameters may contain passwords or API credentials. Never log them.
