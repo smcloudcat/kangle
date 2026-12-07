@@ -137,6 +137,21 @@ def request(front, path, encoding, expect_hit=None, timeout=10):
                 status=status, cache=headers.get('x-cache'), hit=hit, bytes=len(body))
 
 
+def failed_request(exc, latency_ms):
+    return dict(latency_ms=latency_ms, valid=False,
+                error=type(exc).__name__ + ': ' + str(exc),
+                status=None, cache=None, hit=False, bytes=0)
+
+
+def validate_scenario(result, mode, expected_requests, origin_requests):
+    """Shared fail-closed gate used by reporting and validation negative controls."""
+    result['origin_requests'] = origin_requests
+    result['origin_count_valid'] = origin_requests == (expected_requests if mode == 'miss' else 0)
+    result['valid'] = (result['requests'] == expected_requests and
+                       result['errors'] == 0 and result['origin_count_valid'])
+    return result['valid']
+
+
 def batch(front, encoding, mode, phase, count, concurrency):
     gate = threading.Barrier(concurrency + 1)
 
@@ -145,15 +160,29 @@ def batch(front, encoding, mode, phase, count, concurrency):
         results = []
         for index in range(worker_id, count, concurrency):
             key = str(index) if mode == 'miss' else 'shared'
-            results.append(request(front, '/%s/%s/%s' % (encoding, phase, key),
-                                   encoding, mode == 'hit'))
+            request_start = time.perf_counter()
+            try:
+                result = request(front, '/%s/%s/%s' % (encoding, phase, key),
+                                 encoding, mode == 'hit')
+            except Exception as exc:
+                result = failed_request(exc, (time.perf_counter() - request_start) * 1000)
+            results.append(result)
         return results
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
         futures = [pool.submit(worker, i) for i in range(concurrency)]
         start = time.perf_counter()
         gate.wait()
-        results = [result for future in futures for result in future.result()]
+        results = []
+        for worker_id, future in enumerate(futures):
+            try:
+                results.extend(future.result())
+            except Exception as exc:
+                # Unexpected worker failure still becomes explicit failed attempts;
+                # never silently drop its assigned requests from the denominator.
+                assigned = len(range(worker_id, count, concurrency))
+                results.extend(failed_request(exc, (time.perf_counter() - start) * 1000)
+                               for _ in range(assigned))
         elapsed = time.perf_counter() - start
     latencies = [result['latency_ms'] for result in results]
     errors = [result for result in results if not result['valid']]
@@ -163,14 +192,14 @@ def batch(front, encoding, mode, phase, count, concurrency):
                 p50_ms=percentile(latencies, .50), p95_ms=percentile(latencies, .95),
                 max_ms=max(latencies), errors=len(errors), error_examples=errors[:10],
                 cache_hits=sum(result['hit'] for result in results),
-                response_wire_bytes=sum(result['bytes'] for result in results),
+                response_body_bytes=sum(result['bytes'] for result in results),
                 latency_ms_samples=latencies)
 
 
 def run(args):
     root = Path(tempfile.mkdtemp(prefix='loopback-', dir=str(args.work_dir)))
     print('Artifacts: ' + str(root), flush=True)
-    report = dict(schema_version=1, started_utc=datetime.now(timezone.utc).isoformat(),
+    report = dict(schema_version=2, started_utc=datetime.now(timezone.utc).isoformat(),
                   scope='Local loopback baseline only; not upgrade benefit or production capacity.',
                   arguments=vars(args).copy(), scenarios=[], failures=[],
                   environment=dict(os=platform.platform(), machine=platform.machine(),
@@ -184,7 +213,8 @@ def run(args):
                                    clock='perf_counter; latency includes connect/request/read/close, excludes validation',
                                    throughput='all requests / batch wall time including per-request validation',
                                    percentiles='nearest rank; includes failed request durations',
-                                   client='Python threads on same host as service and origin',
+                                   client='Python threads on same host as service and origin; exclusive/idle host not verified',
+                                   bytes='response_body_bytes counts entity only, excludes HTTP headers/framing; request bytes not collected',
                                    payload_bytes=len(PAYLOAD), gzip_bytes=len(COMPRESSED),
                                    payload_sha256=SHA256,
                                    gzip_sha256=hashlib.sha256(COMPRESSED).hexdigest(),
@@ -252,11 +282,11 @@ def run(args):
                         before = server.counts.get(phase, 0)
                     result = batch(front, encoding, mode, phase, args.requests, concurrency)
                     with server.lock:
-                        result['origin_requests'] = server.counts.get(phase, 0) - before
+                        origin_requests = server.counts.get(phase, 0) - before
                     result.update(encoding=encoding, cache_mode=mode, warmup_errors=warm['errors'])
-                    result['origin_count_valid'] = result['origin_requests'] == (args.requests if mode == 'miss' else 0)
+                    valid = validate_scenario(result, mode, args.requests, origin_requests)
                     report['scenarios'].append(result)
-                    if result['errors'] or not result['origin_count_valid']:
+                    if not valid:
                         report['failures'].append(phase)
                     print(json.dumps({key: value for key, value in result.items()
                                       if key not in ('latency_ms_samples', 'error_examples')}, sort_keys=True), flush=True)
