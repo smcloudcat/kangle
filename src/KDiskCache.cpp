@@ -558,8 +558,11 @@ void recreate_index(time_t start_time)
 	load_count = 0;
 	int i = 0;
 	int j = 0;
-	recreate_index(path.c_str(), i, j, NULL);
-	klog(KLOG_ERR, "create index done. total find %d object.\n", load_count);
+	if (recreate_index(path.c_str(), i, j, NULL)) {
+		klog(KLOG_ERR, "create index done. total find %d object.\n", load_count);
+	} else {
+		klog(KLOG_ERR, "create index cancelled. total find %d object.\n", load_count);
+	}
 	index_progress = false;
 }
 void init_disk_cache(bool firstTime)

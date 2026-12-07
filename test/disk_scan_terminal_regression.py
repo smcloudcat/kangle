@@ -4,7 +4,11 @@ This is not a real disk-I/O drain, full server shutdown, or restart test.
 """
 import pathlib
 import subprocess
+import sys
 import tempfile
+
+if sys.flags.optimize:
+    raise SystemExit('disk scan regression requires assertions; do not use -O or PYTHONOPTIMIZE')
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 header = (ROOT / 'include/KCache.h').read_text(encoding='utf-8')
@@ -135,6 +139,7 @@ cor_result create_http_object(KFile *,KHttpObject *obj,unsigned,const char *file
 void recreate_index_dir(const char *){++dirs;if(stops_in_dir)cache.stop_disk();}
 '''
 loops = function(source, 'bool recreate_index(const char* path,')
+rebuild = function(source, 'void recreate_index(time_t start_time)')
 thread = function(source, 'KTHREAD_FUNCTION scan_disk_cache_thread(')
 file_index = function(source, 'int create_file_index(')
 orphan_cleanup = function(source, 'void clean_disk_orphan_files(')
@@ -219,12 +224,32 @@ int main(){
  puts("production nonterminal load publication and complete scanner checkpoint remain functional");
 }
 '''
+rebuild_tests = r'''
+int main(){
+ cache.shutdown_disk(false);stops_in_dir=1;recreate_index((time_t)123);
+ assert(cache.is_disk_terminal()&&!index_progress&&dirs==1&&saves==0);
+ assert(index_scan_state.need_index_progress==1&&index_scan_state.last_scan_time==0);
+ assert(strstr(log_buffer,"cancelled")&& !strstr(log_buffer,"done"));
+ puts("production synchronous rebuild reports cancellation instead of completion");
+}
+'''
+time_window_tests = r'''
+int main(){
+ cache.shutdown_disk(false);conf.diskWorkTime.allowed=false;
+ index_progress=true;scan_disk_cache_thread(nullptr);
+ assert(!cache.is_disk_terminal()&&!index_progress&&dirs==0&&saves==0);
+ assert(index_scan_state.need_index_progress==1&&index_scan_state.last_scan_time==0);
+ conf.diskWorkTime.allowed=true;index_progress=true;scan_disk_cache_thread(nullptr);
+ assert(!index_progress&&dirs==4&&saves==5&&index_scan_state.need_index_progress==0);
+ puts("production scan time-window pause remains resumable, not terminal cancellation");
+}
+'''
 with tempfile.TemporaryDirectory(prefix='kangle-scan-terminal-') as directory:
     path = pathlib.Path(directory)
-    for name, main in [('publication', tests), ('mid-scan', mid_tests), ('file-cancel', file_tests), ('normal', normal_tests)]:
+    for name, main in [('publication', tests), ('mid-scan', mid_tests), ('file-cancel', file_tests), ('normal', normal_tests), ('rebuild-cancel', rebuild_tests), ('time-window', time_window_tests)]:
         cpp, binary = path / (name + '.cpp'), path / (name + '.exe')
         cpp.write_text('\n'.join((stub, result_enum, cache, scanner_stub, create,
-                                  file_stub, file_index, orphan_cleanup, loops, thread, load_stub, load, main)), encoding='utf-8')
+                                  file_stub, file_index, orphan_cleanup, loops, rebuild, thread, load_stub, load, main)), encoding='utf-8')
         subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                        '-pthread', str(cpp), '-o', str(binary)], check=True)
+                        '-UNDEBUG', '-pthread', str(cpp), '-o', str(binary)], check=True, timeout=60)
         subprocess.run([str(binary)], check=True, timeout=30)
