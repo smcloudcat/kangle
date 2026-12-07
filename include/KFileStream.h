@@ -40,10 +40,22 @@ public:
 				//printf("update modifi time=[%x] error\n", (unsigned)last_modified);
 			}
 		}
-		fp.close();
-		return STREAM_WRITE_SUCCESS;
+		if (fp.opened()) {
+			// Invalidate ownership before close: on POSIX a failed close must
+			// not be retried, since the descriptor may already be reused.
+			FILE_HANDLE handle = fp.stealHandle();
+#ifdef _WIN32
+			bool closed = ::kfclose(handle) != FALSE;
+#else
+			bool closed = ::kfclose(handle) == 0;
+#endif
+			if (!closed) {
+				return STREAM_WRITE_FAILED;
+			}
+		}
+		return result;
 	}
-	time_t last_modified;
+	time_t last_modified = 0;
 private:
 	KFile fp;
 };

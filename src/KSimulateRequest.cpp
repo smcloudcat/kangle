@@ -287,14 +287,14 @@ int WINAPI async_download_body_hook(void *arg, const char *data, int len)
 	async_download_worker *dw = (async_download_worker *)arg;
 	if (data == NULL) {
 		if (dw->st) {
-			KGL_RESULT ret = dw->st->write_end(len == 1 ? KGL_OK : STREAM_WRITE_FAILED);
+			KGL_RESULT ret = dw->st->write_end(len == 1 && dw->code == STATUS_OK ? KGL_OK : STREAM_WRITE_FAILED);
 			if (ret != KGL_OK && len == 1 && dw->code >= 200 && dw->code < 300) {
 				dw->code += 1000;
 			}
 			delete dw->st;
 			dw->st = NULL;
 			const KString& filename = dw->temporary_file;
-			if (ret==KGL_OK && len == 1 && (dw->code==200 || dw->code==206)) {
+			if (ret==KGL_OK && len == 1 && dw->code == STATUS_OK) {
 				// Same-directory atomic replacement, as in KExtendProgram/DAV PUT.
 				// Never remove the old download before publication succeeds.
 #ifdef _WIN32
@@ -316,6 +316,11 @@ int WINAPI async_download_body_hook(void *arg, const char *data, int len)
 	}
 	if (data && dw->st) {
 		if (KGL_OK != dw->st->write_all(data, len)) {
+			// Latch the failure: a later completion callback must never publish
+			// a partial file, even if its caller reports successful transport.
+			if (dw->code >= 200 && dw->code < 300) {
+				dw->code += 1000;
+			}
 			return 1;
 		}
 	}

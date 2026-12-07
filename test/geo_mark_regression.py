@@ -212,17 +212,23 @@ class GeoOrigin(http.server.BaseHTTPRequestHandler):
     body = b''
     cut = False
     compressed = False
+    status = 200
     hits = 0
 
     def do_GET(self):
         cls = type(self)
+        status, body, cut, compressed = cls.status, cls.body, cls.cut, cls.compressed
         cls.hits += 1
-        self.send_response(200)
-        self.send_header('Content-Length', str(len(cls.body) + (100 if cls.cut else 0)))
-        if cls.compressed:
+        self.send_response(status)
+        if status == 302:
+            self.send_header('Location', '/redirect-target.txt')
+        if status == 206:
+            self.send_header('Content-Range', 'bytes 0-%d/%d' % (len(body) - 1, len(body) + 100))
+        self.send_header('Content-Length', str(len(body) + (100 if cut else 0)))
+        if compressed:
             self.send_header('Content-Encoding', 'gzip')
         self.end_headers()
-        self.wfile.write(cls.body)
+        self.wfile.write(body)
         self.close_connection = True
 
     def log_message(self, *args):
@@ -293,6 +299,23 @@ def run(binary):
         with open(root + '/etc/geo_dl.txt', 'rb') as f:
             assert f.read() == GeoOrigin.body, 'downloaded file differs'
 
+        # These complete HTTP responses contain syntactically valid geo data,
+        # but must not replace a full successful download (including 206,
+        # since this downloader never requests or assembles ranges).
+        downloaded = root + '/etc/geo_dl.txt'
+        good = GeoOrigin.body
+        GeoOrigin.body = b'*Q\n172.16.0.0/12\n'
+        # 404 is intentionally excluded: KGeoMark treats it as an explicit
+        # remote revocation and removes local data above the download layer.
+        for status in (500, 302, 206):
+            GeoOrigin.status = status
+            hits = GeoOrigin.hits
+            wait_hits(hits + 2, 'HTTP %d downloads' % status)
+            check_cases(port, [('172.20.1.1', 'H')], 'HTTP %d keeps old geo data' % status)
+            with open(downloaded, 'rb') as f:
+                assert f.read() == good, 'HTTP %d replaced old geo file' % status
+            assert not glob.glob(downloaded + '.tmp-*'), 'HTTP %d created a staging file' % status
+        GeoOrigin.status = 200
         GeoOrigin.cut = True
         GeoOrigin.body = b'*Q\n172.16.0.0/12\n'
         hits = GeoOrigin.hits
