@@ -105,7 +105,7 @@ def main():
             legacy(args, root)
         else:
             tests = ('host_proxy_integration.py', 'cdn_upstream_integration.py',
-                     'cache_date_regression.py')
+                     'cache_date_regression.py', 'gzip_cache_integration.py')
             if args.http_protocol:
                 if args.openssl is None:
                     parser.error('--http-protocol requires --openssl')
