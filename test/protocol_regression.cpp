@@ -15,6 +15,7 @@
 #include "KSockPoolHelper.h"
 #include "KHttpField.h"
 #include "KFileName.h"
+#include "KContentType.h"
 #include "KHttpLib.h"
 #include "KHttpHeaderManager.h"
 #include "KHttpValidation.h"
@@ -384,7 +385,21 @@ static void check_xml() {
     assert(!malformed.parse(xml));
 }
 
-int main() {
+// Keep the real KString API in this test: it is not an iterable std::string.
+static void check_management_escaping() {
+    const char bytes[] = {'a', '\'', '"', '<', '&', '\\', '\n', char(0xff)};
+    KString input(bytes, sizeof(bytes));
+    assert(manage_url_component(input) == KString("a%27%22%3C%26%5C%0A%FF"));
+    std::string expected = "a\\x27\\x22\\x3C\\x26\\x5C\\x0A";
+    expected += char(0xff);
+    assert(manage_js_string(input) == KString(expected));
+    assert(manage_url_component(KString()).empty());
+    assert(manage_js_string(KString()).empty());
+    assert(manage_url_component(KString("AZaz09-_.~")) == KString("AZaz09-_.~"));
+}
+
+int main(int, char**) {
+    check_management_escaping();
     check_log_format_bounds();
 #ifdef ENABLE_KSSL_BIO
     check_tls_stale_errno();

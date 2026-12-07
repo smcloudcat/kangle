@@ -31,8 +31,9 @@
 // Encode every byte except RFC 3986 unreserved characters (including apostrophes).
 inline KString manage_url_component(const KString& value) {
 	static const char hex[] = "0123456789ABCDEF";
-	KString result;
-	for (unsigned char c : value) {
+	std::string result;
+	for (size_t i = 0; i < value.size(); ++i) {
+		const unsigned char c = static_cast<unsigned char>(value[i]);
 		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
 			result += c;
@@ -45,8 +46,9 @@ inline KString manage_url_component(const KString& value) {
 // Escape JS single-quoted content for both script text and double-quoted hrefs.
 inline KString manage_js_string(const KString& value) {
 	static const char hex[] = "0123456789ABCDEF";
-	KString result;
-	for (unsigned char c : value) {
+	std::string result;
+	for (size_t i = 0; i < value.size(); ++i) {
+		const unsigned char c = static_cast<unsigned char>(value[i]);
 		if (c < 32 || c == 127 || c == '\'' || c == '"' || c == '\\' ||
 			c == '<' || c == '>' || c == '&') {
 			result += "\\x"; result += hex[c >> 4]; result += hex[c & 15];
