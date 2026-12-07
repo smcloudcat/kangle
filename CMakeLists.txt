@@ -306,7 +306,7 @@ if (BUILD_TESTING)
         set_tests_properties(test_kangle_http_protocol PROPERTIES TIMEOUT 600 LABELS "integration;http;tls")
     endif()
 
-    # The historical Go suite binds fixed ports (including wildcard listeners),
+    # The historical Go suite binds fixed loopback ports,
     # needs Go modules and every helper target, and is not a portable smoke test.
     option(KANGLE_ENABLE_LEGACY_GO_TESTS "Opt in to the fixed-port legacy Go integration suite" OFF)
     if (KANGLE_ENABLE_LEGACY_GO_TESTS)

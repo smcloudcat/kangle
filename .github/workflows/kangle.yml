@@ -8,6 +8,26 @@ on:
     branches: [ "main" ]
 
 jobs:
+  windows-asan:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+    - name: validate MSVC environment import
+      run: python -B -X utf8 test/msvc_asan_environment_regression.py
+    - name: instrumented security regressions and negative control
+      run: python -B -X utf8 test/msvc_asan_regression.py
+    - name: retain sanitizer diagnostics
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: kangle-windows-asan
+        path: .workbuddy/asan-msvc/
+        if-no-files-found: ignore
+        retention-days: 7
+
   console:
     runs-on: ubuntu-latest
     steps:
@@ -62,7 +82,10 @@ jobs:
     - name: make
       run: cd build && make
     - name: C++ safety regressions
-      run: ctest --test-dir build --output-on-failure -R '^(protocol_regression|dav_lock_regression)$'
+      run: ctest --test-dir build --output-on-failure -R '^(gzip_decompress_regression|protocol_regression|dav_lock_regression)$'
+    - name: internal download integrity regressions
+      run: |
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/geo_mark_regression.py "$GITHUB_WORKSPACE/build/kangle"
     - name: portable service regressions
       run: ctest --test-dir build --output-on-failure -R '^test_kangle($|_http_protocol$)'
     - name: retain service regression diagnostics
