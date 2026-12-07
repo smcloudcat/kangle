@@ -80,6 +80,7 @@ jobs:
         python3 test/log_rotate_regression.py
         python3 test/disk_index_failure_regression.py
         python3 -B test/disk_scan_terminal_regression.py
+        python3 -B test/disk_checkpoint_regression.py
         python3 -B test/loopback_benchmark_regression.py
         python3 -B test/async_download_regression.py
         python3 -B test/csrf_token_regression.py

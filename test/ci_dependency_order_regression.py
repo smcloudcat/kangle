@@ -69,7 +69,7 @@ def validate(workflow):
     run = steps[standalone].get('run', '')
     expected = ('ci_dependency_order', 'bootstrap_credentials', 'kfile_log', 'manage_security',
                 'upstream_read', 'cache_move', 'log_rotate', 'disk_index_failure',
-                'disk_scan_terminal', 'loopback_benchmark', 'async_download', 'csrf_token',
+                'disk_scan_terminal', 'disk_checkpoint', 'loopback_benchmark', 'async_download', 'csrf_token',
                 'whm_request')
     for name in expected:
         assert 'test/' + name + '_regression.py' in run, 'missing standalone regression: ' + name
@@ -89,13 +89,16 @@ class DependencyOrder(unittest.TestCase):
         mutations = ('late_prepare', 'late_submodule', 'late_node', 'missing_gcc',
                      'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
                      'early_host_service', 'missing_host_binary', 'missing_csrf_token',
-                     'csrf_before_build')
+                     'csrf_before_build', 'missing_checkpoint')
         for mutation in mutations:
             with self.subTest(mutation=mutation):
                 workflow = deepcopy(self.workflow)
                 steps = workflow['jobs']['build']['steps']
                 standalone = next(step for step in steps if step.get('name') == 'standalone safety regressions')
-                if mutation in ('early_host_service', 'missing_host_binary'):
+                if mutation == 'missing_checkpoint':
+                    standalone['run'] = standalone['run'].replace(
+                        'test/disk_checkpoint_regression.py', 'test/not_checkpoint.py')
+                elif mutation in ('early_host_service', 'missing_host_binary'):
                     host = next(step for step in steps if step.get('name') == 'management Host service regressions')
                     if mutation == 'early_host_service':
                         steps.remove(host)
