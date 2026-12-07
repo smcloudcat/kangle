@@ -241,7 +241,7 @@ onMounted(() => {
                     <td colspan="2">
                         <ModuleSelectView @select_module="addModule(type, $event)" :access="props.access" :type="type" />
                         <NamedModuleSelectView @select_module="addNamedModule(type, $event)" :access="props.access"
-                            :type="type" />
+                            :type="type" :vh="props.vh" />
                     </td>
                 </tr>
             </template>

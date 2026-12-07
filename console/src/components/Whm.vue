@@ -1,4 +1,7 @@
 <script lang="ts">
+// Keep this script-only SFC importable by Vite as well as vue-tsc.
+export default {};
+
 export function whm_get(call_name: string, param?: Record<string, any>): Promise<any> {
     if (param == null) {
         param = {}
