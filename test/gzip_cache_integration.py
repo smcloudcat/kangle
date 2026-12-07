@@ -5,8 +5,9 @@ Run: python test/gzip_cache_integration.py /path/to/kangle[.exe]
 Each broken key fails twice, recovers with a complete origin response, and then
 must be served intact from cache. Full responses have separate positive controls.
 Origin counts, wire integrity, cache headers and SHA256 are saved in results.json.
-This covers origin-generated gzip passthrough, not server-side compression or
-server-side decompression; dynamic gzip remains outside this script's coverage.
+Covers origin-generated gzip passthrough, identity, and origin identity dynamically
+compressed by the service. It does not claim proxy-side decompression coverage:
+KGzipDecompress is wired to the internal async-download path, not proxy responses.
 """
 import gzip
 import hashlib
@@ -62,6 +63,10 @@ class Origin(socketserver.StreamRequestHandler):
         head = ('HTTP/1.1 200 OK\r\nDate: %s\r\nCache-Control: public, max-age=600\r\n'
                 'Content-Type: application/octet-stream\r\nVary: Accept-Encoding\r\n'
                 'X-Origin-Count: %d\r\nConnection: close\r\n' % (formatdate(usegmt=True), count))
+        if encoding == 'dynamic':
+            # Explicit origin opt-in exercises pipe_compress_stream even with
+            # an application/octet-stream payload. The origin sends identity.
+            head += 'X-Gzip: 1\r\n'
         if encoding == 'gzip':
             head += 'Content-Encoding: gzip\r\n'
         if framing == 'length':
@@ -78,6 +83,8 @@ class Origin(socketserver.StreamRequestHandler):
         with self.server.lock:
             self.server.events.append(dict(path=path, count=count, complete=complete,
                                            entity_bytes=len(body), full_bytes=len(full),
+                                           content_encoding='gzip' if encoding == 'gzip' else 'identity',
+                                           entity_sha256=hashlib.sha256(body).hexdigest(),
                                            accept_encoding=request_headers.get(b'accept-encoding', b'').decode()))
         self.wfile.write(head.encode() + b'\r\n' + wire)
 
@@ -120,6 +127,7 @@ def run(binary):
         config = '''<config><worker_thread>2</worker_thread><timeout rw='5' connect='2'/>
 <listen ip='127.0.0.1' port='{front}' type='http'/>
 <cache default='1' memory='16M' disk='0'/>
+<compress only_cache='0' min_length='256' gzip_level='5' br_level='0' zstd_level='0'/>
 <server name='origin' host='127.0.0.1' port='{origin}' proto='http' life_time='0'/>
 <request action='allow'><table name='BEGIN'><chain action='continue'>
 <mark module='flag' x_cache='1'/></chain></table></request><response action='allow'/>
@@ -147,19 +155,27 @@ def run(binary):
                 error = type(exc).__name__ + ': ' + str(exc)
             finally:
                 conn.close()
+            dynamic = path.startswith('/dynamic/')
             integrity = body == (GZIP if encoding == 'gzip' else PAYLOAD)
-            decoded_ok = False
+            decoded, decoded_ok = None, False
             if encoding == 'gzip':
                 try:
-                    decoded_ok = gzip.decompress(body) == PAYLOAD
+                    decoded = gzip.decompress(body)
+                    decoded_ok = decoded == PAYLOAD
                 except (EOFError, OSError, zlib.error):
                     pass
+                if dynamic:
+                    # Compressor headers/deflate bytes are implementation-specific;
+                    # full decode validates CRC/ISIZE, then compare plaintext.
+                    integrity = decoded_ok and body.startswith(b'\x1f\x8b')
             else:
+                decoded = body
                 decoded_ok = body == PAYLOAD
             with server.lock:
                 origin_count = server.counts.get(path, 0)
             result = dict(path=path, status=status, headers=headers, bytes=len(body), error=error,
                           wire_integrity=integrity, decoded_ok=decoded_ok,
+                          decoded_sha256=hashlib.sha256(decoded).hexdigest() if decoded is not None else None,
                           sha256=hashlib.sha256(body).hexdigest(), origin_count=origin_count)
             if path != '/ready':
                 results.append(result)
@@ -175,18 +191,20 @@ def run(binary):
         else:
             raise AssertionError('service startup timed out')
 
-        for encoding in ('gzip', 'identity'):
+        for encoding in ('gzip', 'identity', 'dynamic'):
+            client_encoding = 'gzip' if encoding == 'dynamic' else encoding
             for framing in ('length', 'chunked'):
                 for mode in ('truncated', 'complete') + (('missing-terminal', 'short-chunk') if framing == 'chunked' else ()):
                     path = '/%s/%s/%s' % (encoding, framing, mode)
+                    complete_sha256 = None
                     for repeat in range(1, 5):
-                        r = request(path, encoding)
+                        r = request(path, client_encoding)
                         broken = mode != 'complete' and repeat <= 2
                         expected_count = min(repeat, 3) if mode != 'complete' else 1
                         check(r['origin_count'] == expected_count,
                               '%s request %d origin_count=%d expected=%d' % (path, repeat, r['origin_count'], expected_count))
-                        check(r['headers'].get('content-encoding') == ('gzip' if encoding == 'gzip' else None),
-                              '%s request %d content encoding preserved' % (path, repeat))
+                        check(r['headers'].get('content-encoding') == ('gzip' if client_encoding == 'gzip' else None),
+                              '%s request %d expected content encoding' % (path, repeat))
                         check(r['headers'].get('x-origin-count') == str(expected_count),
                               '%s request %d origin response identity preserved' % (path, repeat))
                         if broken:
@@ -200,13 +218,25 @@ def run(binary):
                         else:
                             check(r['status'] == 200 and not r['error'] and r['wire_integrity'] and r['decoded_ok'],
                                   '%s request %d complete entity and gzip trailer integrity' % (path, repeat))
+                            if complete_sha256 is None:
+                                complete_sha256 = r['sha256']
                             if repeat > (3 if mode != 'complete' else 1):
+                                check(r['sha256'] == complete_sha256,
+                                      '%s request %d cache preserves complete wire SHA256' % (path, repeat))
                                 check(r['headers'].get('x-cache', '').startswith('HIT'),
                                       '%s request %d complete response cache HIT' % (path, repeat))
         with server.lock:
             events = list(server.events)
-        check(all(event['accept_encoding'] == event['path'].split('/')[1] for event in events),
+        check(all(event['accept_encoding'] == ('gzip' if event['path'].startswith('/dynamic/')
+                                               else event['path'].split('/')[1]) for event in events),
               'origin observes actual matching gzip/identity Accept-Encoding on every cache miss')
+        dynamic_events = [event for event in events if event['path'].startswith('/dynamic/')]
+        check(len(dynamic_events) == 14 and all(event['content_encoding'] == 'identity'
+                                               for event in dynamic_events),
+              'dynamic gzip is generated by service from identity origin on all 14 misses')
+        check(all(event['entity_sha256'] == hashlib.sha256(PAYLOAD).hexdigest()
+                  for event in dynamic_events if event['complete']),
+              'dynamic positive controls and recovered origins send exact identity payload')
         check(proc.poll() is None, 'real service remains alive')
     finally:
         if proc is not None:
