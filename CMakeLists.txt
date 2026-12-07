@@ -317,10 +317,17 @@ if (BUILD_TESTING)
         if (NOT KANGLE_GO_EXECUTABLE)
             message(FATAL_ERROR "Legacy Go tests require Go and its module dependencies")
         endif()
-        set(KANGLE_LEGACY_WEBDAV_CLIENT "" CACHE FILEPATH
-            "Prebuilt webdav_client_example helper required by the legacy Go suite")
-        if (NOT EXISTS "${KANGLE_LEGACY_WEBDAV_CLIENT}")
-            message(FATAL_ERROR "Legacy Go tests require KANGLE_LEGACY_WEBDAV_CLIENT: this tree has no webdav_client_example target")
+        # Resolve the helper from its build target, including multi-config paths.
+        # Retain an explicit prebuilt fallback for older khttpd revisions.
+        if (TARGET webdav_client_example)
+            set(KANGLE_LEGACY_WEBDAV_ARTIFACT "$<TARGET_FILE:webdav_client_example>")
+        else()
+            set(KANGLE_LEGACY_WEBDAV_CLIENT "" CACHE FILEPATH
+                "Prebuilt webdav_client_example helper required by the legacy Go suite")
+            if (NOT EXISTS "${KANGLE_LEGACY_WEBDAV_CLIENT}" OR IS_DIRECTORY "${KANGLE_LEGACY_WEBDAV_CLIENT}")
+                message(FATAL_ERROR "Legacy Go tests require a webdav_client_example target or KANGLE_LEGACY_WEBDAV_CLIENT file")
+            endif()
+            get_filename_component(KANGLE_LEGACY_WEBDAV_ARTIFACT "${KANGLE_LEGACY_WEBDAV_CLIENT}" ABSOLUTE)
         endif()
         add_test(NAME test_kangle_legacy_go
             COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"
@@ -332,7 +339,7 @@ if (BUILD_TESTING)
                 --artifact "$<TARGET_FILE:testdso>"
                 --artifact "$<TARGET_FILE:vhs_sqlite>"
                 --artifact "$<TARGET_FILE:webdav>"
-                --artifact "${KANGLE_LEGACY_WEBDAV_CLIENT}")
+                --artifact "${KANGLE_LEGACY_WEBDAV_ARTIFACT}")
         set_tests_properties(test_kangle_legacy_go PROPERTIES
             TIMEOUT 960 RUN_SERIAL TRUE LABELS "integration;legacy;fixed-ports")
     endif()

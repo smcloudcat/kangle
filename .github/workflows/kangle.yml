@@ -52,6 +52,11 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+    - name: Go for isolated legacy integration regressions
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: test/test_framework/go.mod
+        cache-dependency-path: test/test_framework/go.sum
     - name: Node.js for management page script regressions
       uses: actions/setup-node@v4
       with:
@@ -78,7 +83,7 @@ jobs:
     - name: submodule
       run: git submodule update --init --recursive
     - name: cmake
-      run: cmake -S . -B build -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
+      run: cmake -S . -B build -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
     - name: make
       run: cd build && make
     - name: C++ safety regressions
@@ -88,6 +93,8 @@ jobs:
         "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/geo_mark_regression.py "$GITHUB_WORKSPACE/build/kangle"
     - name: portable service regressions
       run: ctest --test-dir build --output-on-failure -R '^test_kangle($|_http_protocol$)'
+    - name: isolated legacy Go integration regressions
+      run: ctest --test-dir build --output-on-failure -R '^test_kangle_legacy_go$'
     - name: retain service regression diagnostics
       if: always()
       uses: actions/upload-artifact@v4
@@ -96,8 +103,4 @@ jobs:
         path: build/Testing/
         if-no-files-found: ignore
         retention-days: 7
-    - name: build test
-      run: sudo snap install go --classic && cd test && ./build.sh
-    - name: test
-      run: cd test && ./test.sh
 
