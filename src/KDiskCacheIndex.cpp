@@ -36,6 +36,7 @@ KDiskCacheIndex::KDiskCacheIndex()
 	load_count = 0;
 	shutdown_flag = false;
 	failed_flag = false;
+	terminal_requested = false;
 	transaction_count = 0;
 	transaction_active = false;
 }
@@ -151,10 +152,12 @@ void KDiskCacheIndex::work(diskCacheOperatorParam *param)
 }
 void KDiskCacheIndex::start(ci_operator op,KHttpObject *obj)
 {
-	// The producer-side check is atomic: after a failure do not keep copying
-	// URLs/metadata into a queue which can only discard them. A racing enqueue
-	// remains harmless: work() drains it and the callback deletes its buffer.
-	if (shutdown_flag.load()) {
+	// Serialize the entire producer-side copy and submission with terminal
+	// admission. Once a close command is queued, no later command may follow it,
+	// even while the worker is still processing earlier commands. Do not set
+	// shutdown_flag here: work() must execute the already admitted prefix first.
+	KLocker guard(&admission_mutex);
+	if (terminal_requested || shutdown_flag.load()) {
 		return;
 	}
 	diskCacheOperatorParam *param = new diskCacheOperatorParam();
@@ -181,6 +184,9 @@ void KDiskCacheIndex::start(ci_operator op,KHttpObject *obj)
 	default:
 		delete param;
 		return;
+	}
+	if (op == ci_close || op == ci_close_clean) {
+		terminal_requested = true;
 	}
 	kasync_worker_start(worker, param, diskCacheIndexCallBack);
 }

@@ -4,6 +4,7 @@
 #include "KDiskCache.h"
 #ifdef ENABLE_DB_DISK_INDEX
 #include <atomic>
+#include "KMutex.h"
 class KHttpObject;
 enum ci_operator
 {
@@ -45,6 +46,9 @@ public:
 	bool hasFailed() const { return failed_flag.load(); }
 	bool allWorkedDone()
 	{
+		// Include producers currently copying/submitting a command. This is only
+		// an index-queue observation, not a disk-writer/scanner drain barrier.
+		KLocker guard(&admission_mutex);
 		return kasync_worker_empty(worker);
 	}
 	kasync_worker *getWorker()
@@ -67,6 +71,10 @@ protected:
 	virtual bool load(loadDiskCacheIndexCallBack callBack) = 0;
 private:
 	kasync_worker *worker;
+	// kasync may invoke a callback inline when worker creation fails; loading
+	// objects can reenter start() on that same thread.
+	KReMutex admission_mutex;
+	bool terminal_requested;
 	int transaction_count;
 	std::atomic<bool> shutdown_flag;
 	std::atomic<bool> failed_flag;
