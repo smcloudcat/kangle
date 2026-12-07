@@ -90,6 +90,8 @@ jobs:
       run: cmake -S . -B build -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
     - name: make
       run: cd build && make
+    - name: management Host service regressions
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_host_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: C++ safety regressions
       run: ctest --test-dir build --output-on-failure -R '^(gzip_decompress_regression|protocol_regression|dav_lock_regression)$'
     - name: internal download integrity regressions

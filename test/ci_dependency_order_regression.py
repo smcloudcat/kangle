@@ -34,6 +34,13 @@ def validate(workflow):
     submodule = named('submodule')
     standalone = named('standalone safety regressions')
     cmake = named('cmake')
+    make = named('make')
+    host_service = named('management Host service regressions')
+    assert cmake < make < host_service, 'management Host service requires fresh production build'
+    assert steps[host_service].get('run', '').strip() == (
+        '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B '
+        'test/manage_host_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+    ), 'management Host service requires explicit fresh binary argument'
     checkouts = [i for i, step in enumerate(steps)
                  if step.get('uses', '').startswith('actions/checkout@')]
     nodes = [i for i, step in enumerate(steps)
@@ -74,13 +81,22 @@ class DependencyOrder(unittest.TestCase):
 
     def test_negative_controls(self):
         mutations = ('late_prepare', 'late_submodule', 'late_node', 'missing_gcc',
-                     'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async')
+                     'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
+                     'early_host_service', 'missing_host_binary')
         for mutation in mutations:
             with self.subTest(mutation=mutation):
                 workflow = deepcopy(self.workflow)
                 steps = workflow['jobs']['build']['steps']
                 standalone = next(step for step in steps if step.get('name') == 'standalone safety regressions')
-                if mutation.startswith('late_'):
+                if mutation in ('early_host_service', 'missing_host_binary'):
+                    host = next(step for step in steps if step.get('name') == 'management Host service regressions')
+                    if mutation == 'early_host_service':
+                        steps.remove(host)
+                        make = next(step for step in steps if step.get('name') == 'make')
+                        steps.insert(steps.index(make), host)
+                    else:
+                        host['run'] = host['run'].replace(' "$GITHUB_WORKSPACE/build/kangle"', '')
+                elif mutation.startswith('late_'):
                     target = mutation.removeprefix('late_')
                     step = next(step for step in steps if step.get('name') == target or
                                 (target == 'node' and step.get('uses', '').startswith('actions/setup-node@')))
