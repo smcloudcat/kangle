@@ -572,7 +572,7 @@ static bool manage_csrf_token_ok(KHttpRequest* rq) {
 	if (!rq->get_http_value(_KS("X-CSRF-Token"), &value)) {
 		return false;
 	}
-	if (!csrf_token_init(conf.path.c_str())) {
+	if (!csrf_token_init(conf.path.c_str(), conf.admin_user.c_str(), conf.admin_passwd.c_str())) {
 		return false;
 	}
 	return csrf_token_validate(value.data, value.len);

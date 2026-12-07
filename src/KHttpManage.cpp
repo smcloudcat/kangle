@@ -2323,7 +2323,8 @@ void init_manager_handler() {
 			return out->f->error(out->ctx, 405, _KS("GET required"));
 		}
 		char token[128];
-		if (!csrf_token_init(conf.path.c_str()) || !csrf_token_issue(token, sizeof(token))) {
+		if (!csrf_token_init(conf.path.c_str(), conf.admin_user.c_str(), conf.admin_passwd.c_str()) ||
+			!csrf_token_issue(token, sizeof(token))) {
 			return out->f->error(out->ctx, 500, _KS("csrf token unavailable"));
 		}
 		std::string body = "{\"token\":\"";

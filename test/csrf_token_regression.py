@@ -30,8 +30,8 @@ int main(int argc, char** argv) {
     // Issue before init must fail closed.
     assert(!csrf_token_issue(token, sizeof(token)));
     assert(!csrf_token_validate("1.00.00", 7));
-    assert(csrf_token_init(base));
-    assert(csrf_token_init(base)); // idempotent
+    assert(csrf_token_init(base, "admin", "secret"));
+    assert(csrf_token_init(base, "admin", "secret")); // idempotent
 
     std::string secret = std::string(base) + "/.csrf_secret";
     struct stat st;

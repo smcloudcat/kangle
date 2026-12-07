@@ -20,7 +20,7 @@
  * forms and non-browser automation keep the existing POST + same-origin policy;
  * they are not token-bound by this module.
  */
-bool csrf_token_init(const char* base_dir);
+bool csrf_token_init(const char* base_dir, const char* admin_user, const char* password);
 /* ttl_seconds < 0 issues an already expired token; used by bounded tests. */
 bool csrf_token_issue_ttl(char* out, size_t capacity, int ttl_seconds);
 bool csrf_token_issue(char* out, size_t capacity);

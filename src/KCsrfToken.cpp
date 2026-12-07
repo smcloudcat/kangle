@@ -155,17 +155,28 @@ bool create_secret_file()
 
 } // namespace
 
-bool csrf_token_init(const char* base_dir)
+bool csrf_token_init(const char* base_dir, const char* admin_user, const char* password)
 {
 	if (g_ready.load()) return true;
 	// Two threads may race here; both then read the same exclusively-created
 	// secret file, so the result is identical. No lock is needed for that.
-	if (!make_secret_path(base_dir)) return false;
-	if (!read_secret_file()) {
-		if (!create_secret_file() && !read_secret_file()) {
-			return false;
-		}
+	if (make_secret_path(base_dir) && (read_secret_file() ||
+		create_secret_file() || read_secret_file())) {
+		g_ready.store(true);
+		return true;
 	}
+	// A read-only installation directory must not break management writes. Fall
+	// back to a key derived from the configured admin credential, which every
+	// worker computes identically; changing the password rotates the key.
+	if (admin_user == NULL || password == NULL) return false;
+	std::string material = "kangle-csrf-v1:";
+	material += admin_user;
+	material += ':';
+	material += password;
+	unsigned char derived[16];
+	KMD5BIN(material.data(), (int)material.size(), (char*)derived);
+	memset(g_secret, 0, sizeof(g_secret));
+	memcpy(g_secret, derived, sizeof(derived));
 	g_ready.store(true);
 	return true;
 }
