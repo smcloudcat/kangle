@@ -1,0 +1,362 @@
+"""Compile production index/save functions with fault-injected surroundings.
+SQLite tests use the repository amalgamation. Worker scheduling is an explicit
+single-threaded test adapter, not evidence of the missing kasync drain contract.
+"""
+import pathlib
+from contextlib import closing
+import sqlite3
+import subprocess
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+source = (ROOT / 'src/KDiskCacheIndex.cpp').read_text()
+body = source[source.index('void KDiskCacheIndex::fail('):source.index('void KDiskCacheIndex::start(')]
+harness = r'''
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#define AUTO_FLUSH_COUNT 10000
+#define KLOG_ERR 1
+#define klog(level, ...) ((void)std::snprintf(log_buffer, sizeof(log_buffer), __VA_ARGS__))
+char log_buffer[256];
+enum ci_operator {ci_add, ci_del, ci_update, ci_close, ci_flush, ci_load, ci_close_clean};
+struct URL { const char *get() {return "private-url";} };
+struct diskCacheOperatorParam {ci_operator op; unsigned filename1=0,filename2=0; URL url; int data=0;};
+struct Cache { bool disabled=true; void shutdown_disk(bool b) {disabled=b;} } cache;
+bool loadDiskCacheIndex(unsigned,unsigned,const char*,const char*,int) {return true;}
+class KDiskCacheIndex {
+public:
+ std::atomic<bool> shutdown_flag{false}, failed_flag{false};
+ bool transaction_active=false;
+ int transaction_count=0;
+ bool begin_ok=true, commit_ok=true, crud_ok=true, load_ok=true, rollback_ok=true;
+ int begins=0,commits=0,rollbacks=0,closes=0,cruds=0,loads=0;
+ bool begin() {++begins; return begin_ok;}
+ bool commit() {++commits; return commit_ok;}
+ bool rollback() {++rollbacks; return rollback_ok;}
+ bool clean_ok=true; int clean_calls=0;
+ bool finishCleanShutdown() {++clean_calls; return clean_ok;}
+ void close() {++closes;}
+ bool load(bool (*)(unsigned,unsigned,const char*,const char*,int)) {++loads; return load_ok;}
+ bool add(unsigned,unsigned,const char*,const char*,int) {++cruds; return crud_ok;}
+ bool update(unsigned,unsigned,const char*,int) {++cruds; return crud_ok;}
+ bool del(unsigned,unsigned) {++cruds; return crud_ok;}
+ void fail(const char*);
+ bool beginTransaction(); bool flushTransaction(); void work(diskCacheOperatorParam*);
+ void run(ci_operator op) { diskCacheOperatorParam p; p.op=op; work(&p); }
+};
+'''
+tests = r'''
+int main() {
+ for (auto op : {ci_add,ci_update,ci_del}) {
+  KDiskCacheIndex d; cache.disabled=false; d.crud_ok=false; d.run(op);
+  assert(d.shutdown_flag && cache.disabled && d.rollbacks==1 && d.closes==1);
+  assert(d.transaction_count==0); d.run(ci_add); d.run(ci_load); d.run(ci_close);
+  assert(d.cruds==1 && d.loads==0 && d.closes==1);
+ }
+ {KDiskCacheIndex d; d.run(ci_add); d.commit_ok=false; d.run(ci_flush);
+  assert(d.shutdown_flag && d.transaction_count==1 && d.begins==1 && d.rollbacks==1);}
+ {KDiskCacheIndex d; d.run(ci_add); d.begin_ok=false; d.run(ci_flush);
+  assert(d.shutdown_flag && d.transaction_count==0 && d.commits==1 && d.rollbacks==0);}
+ {KDiskCacheIndex d; d.begin_ok=false; d.run(ci_add);
+  assert(d.shutdown_flag && d.cruds==0 && d.commits==0);}
+ {KDiskCacheIndex d; d.load_ok=false; cache.disabled=false; d.run(ci_load);
+  assert(cache.disabled && d.shutdown_flag && d.begins==0);}
+ {KDiskCacheIndex d; d.begin_ok=false; cache.disabled=false; d.run(ci_load);
+  assert(cache.disabled && d.shutdown_flag && d.loads==1);}
+ {KDiskCacheIndex d; cache.disabled=true; d.run(ci_load);
+  assert(!cache.disabled && !d.shutdown_flag && d.transaction_active);}
+ {KDiskCacheIndex d; for(int i=0;i<10000;++i) d.run(ci_add);
+  assert(d.transaction_count==10000 && d.commits==0); d.run(ci_add);
+  assert(d.transaction_count==1 && d.commits==1 && d.begins==2);
+  d.run(ci_close); assert(d.commits==2 && d.closes==1 && d.shutdown_flag);}
+ {KDiskCacheIndex d; d.run(ci_add); d.commit_ok=false; d.rollback_ok=false; d.run(ci_close);
+  assert(d.shutdown_flag && d.closes==1 && d.transaction_count==1);}
+ {KDiskCacheIndex d; d.run(ci_add); d.run(ci_close);
+  assert(d.clean_calls==0 && d.closes==1 && d.shutdown_flag);}
+ {KDiskCacheIndex d; d.run(ci_add); d.run(ci_close_clean);
+  assert(d.clean_calls==1 && d.closes==1 && d.shutdown_flag);}
+ {KDiskCacheIndex d; d.run(ci_add); d.clean_ok=false; d.run(ci_close_clean);
+  assert(cache.disabled && d.shutdown_flag && d.clean_calls==1 && d.closes==1);}
+ {KDiskCacheIndex d; d.run(ci_add); d.commit_ok=false; d.run(ci_close_clean);
+  assert(d.clean_calls==0);}
+ puts("disk index state-machine fault regressions passed");
+}
+'''
+# initializer_list is explicitly included for older compilers.
+with tempfile.TemporaryDirectory(prefix='kangle-index-test-') as directory:
+    path = pathlib.Path(directory)
+    cpp = path / 'index.cpp'
+    cpp.write_text('#include <initializer_list>\n' + harness + body + tests)
+    binary = path / 'index-test.exe'
+    subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', str(cpp), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, cwd=path)
+    # Compile the actual SQLite implementation and class with only surrounding
+    # server types stubbed. Use the repository's SQLite amalgamation.
+    sqlite_source = (ROOT / 'src/KSqliteDiskCacheIndex.cpp').read_text()
+    sqlite_source = '\n'.join(line for line in sqlite_source.splitlines() if not line.startswith('#include'))
+    sqlite_header = (ROOT / 'include/KSqliteDiskCacheIndex.h').read_text()
+    sqlite_header = '\n'.join(line for line in sqlite_header.splitlines() if not line.startswith('#include'))
+    sqlite_stub = r'''
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <atomic>
+#include <cassert>
+#include "sqlite3.h"
+#define ENABLE_SQLITE_DISK_INDEX
+#define KLOG_ERR 1
+#define klog(level, ...) ((void)std::fprintf(stderr, __VA_ARGS__))
+#define xfree free
+using INT64 = long long;
+struct KHttpObjectDbIndex { int data; };
+using loadDiskCacheIndexCallBack = bool (*)(unsigned,unsigned,const char*,const char*,int);
+struct Cache {bool disabled=true; void shutdown_disk(bool b){disabled=b;}} cache;
+void my_msleep(int) {}
+class KDiskCacheIndex {
+protected:
+ virtual bool begin()=0;
+ bool beginTransaction(){return begin();}
+};
+'''
+    sqlite_tests = r'''
+class Index : public KSqliteDiskCacheIndex {
+public:
+ using KSqliteDiskCacheIndex::finishCleanShutdown;
+ using KSqliteDiskCacheIndex::add;
+ using KSqliteDiskCacheIndex::del;
+ using KSqliteDiskCacheIndex::update;
+ using KSqliteDiskCacheIndex::load;
+};
+int rows=0;
+bool accept(unsigned,unsigned,const char*,const char*,int) {++rows; return true;}
+bool reject(unsigned,unsigned,const char*,const char*,int) {return false;}
+int main(int argc, char **argv) {
+ if (argc == 2) {
+  Index crash; assert(crash.open(argv[1])); assert(crash.begin());
+  assert(crash.del(1,2)); std::_Exit(0); // no destructors or SQLite close
+ }
+ std::remove("crud.sqlite");
+ Index d; assert(d.create("crud.sqlite") && !cache.disabled);
+ KHttpObjectDbIndex data={42};
+ assert(d.add(1,2,"sensitive-url",(char*)&data,sizeof(data)));
+ assert(d.commit()); assert(d.load(accept) && rows==1);
+ assert(!d.load(reject));
+ assert(d.begin()); assert(d.update(1,2,(char*)&data,sizeof(data)));
+ assert(d.rollback()); assert(!d.commit());
+ assert(d.begin()); assert(d.del(1,2)); assert(d.rollback());
+ rows=0; assert(d.load(accept) && rows==1);
+ assert(d.begin()); assert(d.add(3,4,"bad-row","x",1)); assert(d.commit());
+ assert(!d.load(accept)); d.close();
+ assert(!d.add(1,2,"x","x",1));
+ puts("production SQLite CRUD/rollback/load regressions passed");
+ const char *file="index-restart.sqlite";
+ std::remove(file);
+ {Index fresh; assert(fresh.create(file)); assert(fresh.add(1,2,"kept",(char*)&data,sizeof(data)));
+  assert(fresh.commit()); assert(fresh.finishCleanShutdown()); fresh.close();}
+ // Open claims dirty durably, before a load can enable disk writes.
+ {Index opened; assert(opened.open(file) && cache.disabled);
+  Index concurrent; assert(!concurrent.open(file));
+  rows=0; assert(opened.load(accept) && rows==1);
+  assert(opened.begin()); assert(opened.del(1,2));
+  opened.close();} // simulates non-clean close: SQLite rolls back, marker stays dirty
+ {Index stale; assert(!stale.open(file) && cache.disabled);}
+ sqlite3 *raw=NULL; assert(sqlite3_open(file,&raw)==SQLITE_OK);
+ sqlite3_stmt *stmt=NULL;
+ assert(sqlite3_prepare_v2(raw,"SELECT count(*) FROM cache",-1,&stmt,NULL)==SQLITE_OK);
+ assert(sqlite3_step(stmt)==SQLITE_ROW && sqlite3_column_int(stmt,0)==1);
+ sqlite3_finalize(stmt); sqlite3_close(raw); std::remove(file);
+ // clean close remains reusable; clean marker cannot be written in a batch.
+ {Index fresh; assert(fresh.create(file)); assert(!fresh.finishCleanShutdown());
+  assert(fresh.commit()); assert(fresh.finishCleanShutdown()); fresh.close();}
+ {Index clean; assert(clean.open(file)); assert(clean.begin()); assert(clean.commit());
+  assert(clean.finishCleanShutdown()); clean.close();}
+ // A missing marker (legacy/corrupt state) fails closed without upgrading it.
+ assert(sqlite3_open(file,&raw)==SQLITE_OK);
+ assert(sqlite3_exec(raw,"DROP TABLE cache_index_state",NULL,NULL,NULL)==SQLITE_OK);
+ sqlite3_close(raw);
+ {Index legacy; assert(!legacy.open(file) && cache.disabled);}
+ std::remove(file);
+ // Failure creating the marker cannot enable a newly-created database.
+ assert(sqlite3_open(file,&raw)==SQLITE_OK);
+ assert(sqlite3_exec(raw,"CREATE TABLE cache_index_state(x)",NULL,NULL,NULL)==SQLITE_OK);
+ sqlite3_close(raw);
+ {Index broken; assert(!broken.create(file) && cache.disabled);}
+ std::remove(file);
+ // Inject a real SQLite write error on clean-marker removal. The dirty
+ // marker must survive; a subsequent process/session cannot reuse it.
+ {Index fresh; assert(fresh.create(file)); assert(fresh.commit());
+  assert(sqlite3_open(file,&raw)==SQLITE_OK);
+  assert(sqlite3_exec(raw,"CREATE TRIGGER reject_clean BEFORE UPDATE ON cache_index_state WHEN NEW.clean=1 BEGIN SELECT RAISE(FAIL,'injected'); END",NULL,NULL,NULL)==SQLITE_OK);
+  sqlite3_close(raw); assert(!fresh.finishCleanShutdown()); fresh.close();}
+ {Index dirty; assert(!dirty.open(file) && cache.disabled);}
+ std::remove(file);
+ puts("persistent dirty marker restart/legacy/failure regressions passed");
+}
+'''
+    cpp.write_text(sqlite_stub + sqlite_header + sqlite_source + sqlite_tests)
+    obj = path / 'sqlite.o'
+    subprocess.run(['gcc', '-c', '-O0', '-DSQLITE_THREADSAFE=0', str(ROOT / 'third_party/sqlite/sqlite3.c'), '-o', str(obj)], check=True)
+    subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-I' + str(ROOT / 'third_party/sqlite'), str(cpp), str(obj), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, cwd=path)
+    crash_file = path / 'hard-exit.sqlite'
+    with closing(sqlite3.connect(crash_file)) as db:
+        db.executescript('CREATE TABLE cache(f1 INTEGER,f2 INTEGER,url TEXT,data BLOB);'
+                         "INSERT INTO cache VALUES(1,2,'preserved',X'01000000');"
+                         'CREATE TABLE cache_index_state(id INTEGER PRIMARY KEY,clean INTEGER);'
+                         'INSERT INTO cache_index_state VALUES(1,1);')
+    subprocess.run([str(binary), str(crash_file)], check=True, cwd=path)
+    with closing(sqlite3.connect(crash_file)) as db:
+        assert db.execute('SELECT clean FROM cache_index_state').fetchone() == (0,)
+        assert db.execute('SELECT count(*) FROM cache').fetchone() == (1,)
+    print('hard process-exit marker persistence and SQLite rollback passed')
+
+    # Close the production saveCacheIndex -> start -> callback -> work -> SQLite
+    # chain. Only the worker scheduler, cache container, and server object types
+    # are adapters: this does NOT validate concurrent producer/I/O draining.
+    disk_source = (ROOT / 'src/KDiskCache.cpp').read_text()
+    save_body = disk_source[disk_source.index('bool saveCacheIndex(bool close_index)'):disk_source.index('cor_result create_http_object2(')]
+    index_header = (ROOT / 'include/KDiskCacheIndex.h').read_text()
+    index_header = '\n'.join(line for line in index_header.splitlines() if not line.startswith('#include'))
+    worker_body = source[source.index('kev_result diskCacheIndexCallBack('):source.rindex('#endif')]
+    combined_stub = r'''
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include "sqlite3.h"
+#define ENABLE_DB_DISK_INDEX
+#define ENABLE_SQLITE_DISK_INDEX
+#define AUTO_FLUSH_COUNT 10000
+#define KLOG_ERR 1
+#define klog(level, ...) ((void)std::fprintf(stderr, __VA_ARGS__))
+#define xfree free
+#define kgl_memcpy memcpy
+using INT64 = long long;
+using kev_result = int;
+const int kev_ok=0;
+struct KHttpObjectDbIndex {int url_flag_encoding; int index;};
+struct kgl_auto_cstr {const char *value=nullptr; const char *get() const {return value;}
+ kgl_auto_cstr &operator=(const char *s) {value=s; return *this;}};
+struct KHttpObject {
+ struct {unsigned filename1=1,filename2=2;} dk;
+ struct Url {int flag_encoding=0;} url;
+ struct {Url *url;} uk{&url};
+ int index=42;
+};
+const char *get_obj_url_key(KHttpObject *, void *) {return "test-url";}
+struct kasync_worker {
+ struct Item {void *data; kev_result (*callback)(void *,int);};
+ std::deque<Item> queue;
+};
+kasync_worker *kasync_worker_init(int,int) {return new kasync_worker;}
+void kasync_worker_release(kasync_worker *w) {assert(w->queue.empty()); delete w;}
+void kasync_worker_start(kasync_worker *w, void *data, kev_result (*callback)(void *,int)) {
+ w->queue.push_back({data,callback});
+}
+bool kasync_worker_empty(kasync_worker *w) {
+ if (!w->queue.empty()) {auto item=w->queue.front(); w->queue.pop_front(); item.callback(item.data,0);}
+ return w->queue.empty();
+}
+struct Cache {
+ bool disabled=true; int syncs=0,flushes=0;
+ void shutdown_disk(bool b) {disabled=b;}
+ bool is_disk_shutdown() const {return disabled;}
+ void syncDisk() {++syncs;}
+ void flush_mem_to_disk() {++flushes;}
+} cache;
+void my_msleep(int) {}
+bool loadDiskCacheIndex(unsigned,unsigned,const char*,const char*,int) {return true;}
+'''
+    combined_tests = r'''
+bool saveCacheIndex(bool close_index = false);
+KDiskCacheIndex *dci=nullptr;
+int marker(const char *file) {
+ sqlite3 *db=nullptr; assert(sqlite3_open(file,&db)==SQLITE_OK);
+ sqlite3_stmt *stmt=nullptr;
+ assert(sqlite3_prepare_v2(db,"SELECT clean FROM cache_index_state WHERE id=1",-1,&stmt,nullptr)==SQLITE_OK);
+ assert(sqlite3_step(stmt)==SQLITE_ROW); int result=sqlite3_column_int(stmt,0);
+ sqlite3_finalize(stmt); sqlite3_close(db); return result;
+}
+int main(int argc,char **argv) {
+ const char *file=argc==2 ? argv[1] : "production-save.sqlite";
+ std::remove(file);
+ KSqliteDiskCacheIndex index; dci=&index;
+ assert(index.create(file)); assert(!cache.disabled);
+ KHttpObject object;
+ index.start(ci_add,&object);
+ if(argc==2) {
+  // Execute the actual worker mutation, but leave the transaction uncommitted.
+  assert(index.allWorkedDone());
+  std::_Exit(0);
+ }
+ assert(saveCacheIndex());
+ assert(cache.syncs==1 && !cache.disabled && !index.isShutdown());
+ assert(marker(file)==0); // online flush never certifies a clean snapshot
+ // A second add and an update after the management-style save must persist.
+ object.dk.filename2=3; object.index=84; index.start(ci_add,&object);
+ object.dk.filename2=2; object.index=99; index.start(ci_update,&object);
+ assert(saveCacheIndex() && !cache.disabled && !index.isShutdown());
+ sqlite3 *raw=nullptr; assert(sqlite3_open(file,&raw)==SQLITE_OK);
+ sqlite3_stmt *stmt=nullptr;
+ assert(sqlite3_prepare_v2(raw,"SELECT f2,data FROM cache ORDER BY f2",-1,&stmt,nullptr)==SQLITE_OK);
+ assert(sqlite3_step(stmt)==SQLITE_ROW && sqlite3_column_int(stmt,0)==2);
+ KHttpObjectDbIndex saved;
+ assert(sqlite3_column_bytes(stmt,1)==sizeof(saved));
+ memcpy(&saved,sqlite3_column_blob(stmt,1),sizeof(saved)); assert(saved.index==99);
+ assert(sqlite3_step(stmt)==SQLITE_ROW && sqlite3_column_int(stmt,0)==3);
+ memcpy(&saved,sqlite3_column_blob(stmt,1),sizeof(saved)); assert(saved.index==84);
+ assert(sqlite3_step(stmt)==SQLITE_DONE); sqlite3_finalize(stmt); sqlite3_close(raw);
+ assert(saveCacheIndex(true));
+ assert(cache.disabled && index.isShutdown() && !index.hasFailed() && marker(file)==0);
+ assert(!saveCacheIndex() && !saveCacheIndex(true));
+ object.dk.filename2=4; index.start(ci_add,&object); assert(index.allWorkedDone());
+ KSqliteDiskCacheIndex next;
+ assert(!next.open(file) && cache.disabled); // terminal close remains dirty/blocked
+ assert(sqlite3_open(file,&raw)==SQLITE_OK);
+ assert(sqlite3_prepare_v2(raw,"SELECT count(*) FROM cache",-1,&stmt,nullptr)==SQLITE_OK);
+ assert(sqlite3_step(stmt)==SQLITE_ROW && sqlite3_column_int(stmt,0)==2);
+ sqlite3_finalize(stmt); sqlite3_close(raw);
+ // A real SQLite mutation failure must be reported by the save chain.
+ {KSqliteDiskCacheIndex failed; dci=&failed;
+  assert(failed.create("failed-save.sqlite"));
+  failed.start(ci_add,&object); assert(saveCacheIndex());
+  assert(sqlite3_open("failed-save.sqlite",&raw)==SQLITE_OK);
+  assert(sqlite3_exec(raw,"CREATE TRIGGER reject_update BEFORE UPDATE ON cache BEGIN SELECT RAISE(FAIL,'injected'); END",nullptr,nullptr,nullptr)==SQLITE_OK);
+  sqlite3_close(raw);
+  failed.start(ci_update,&object);
+  assert(!saveCacheIndex() && failed.hasFailed() && failed.isShutdown() && cache.disabled);
+  assert(marker("failed-save.sqlite")==0);
+  assert(!saveCacheIndex(true));}
+ dci=nullptr;
+ assert(!saveCacheIndex());
+ puts("production online flush/add/update and terminal dirty-close regressions passed (scheduler adapter)");
+}
+'''
+    cpp.write_text('\n'.join((combined_stub, index_header, sqlite_header, worker_body, sqlite_source, save_body, combined_tests)))
+    subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-I' + str(ROOT / 'third_party/sqlite'), str(cpp), str(obj), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, cwd=path)
+    combined_crash = path / 'production-work-hard-exit.sqlite'
+    subprocess.run([str(binary), str(combined_crash)], check=True, cwd=path)
+    with closing(sqlite3.connect(combined_crash)) as db:
+        assert db.execute('SELECT clean FROM cache_index_state').fetchone() == (0,)
+        assert db.execute('SELECT count(*) FROM cache').fetchone() == (0,)
+    # The only clean-close occurrences must be the state-machine implementation;
+    # no production caller is allowed to enqueue it without a proven barrier.
+    import re
+    for directory in ('src', 'include', 'module'):
+        for production in (ROOT / directory).rglob('*'):
+            if production.suffix not in ('.cpp', '.h', '.c', '.cc'):
+                continue
+            text = production.read_text(encoding='utf-8', errors='replace')
+            text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
+            assert not re.search(r'\bstart\s*\(\s*ci_close_clean\b', text), production
+            if production.name not in ('KDiskCacheIndex.cpp', 'KDiskCacheIndex.h'):
+                assert not re.search(r'\bci_close_clean\b', text), production
+    assert 'ci_close_clean' not in save_body
+    assert 'bool saveCacheIndex(bool close_index = false);' in (ROOT / 'include/cache.h').read_text()
+    assert 'saveCacheIndex(true);' in (ROOT / 'src/main.cpp').read_text()
+    print('production worker hard-exit stays dirty; no production clean-close caller passed')

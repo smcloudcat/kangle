@@ -20,6 +20,11 @@ public:
 	bool startElement(KXmlContext* context) override {
 		return true;
 	}
+	// execUrl has always delegated a GET (KISAPIServiceProvider::execUrl).
+	// Preserve public URL read/proxy packages; native extensions default POST.
+	bool requiresPost(whm_call_ptr, WhmContext*) override {
+		return false;
+	}
 	int call(const char *callName,const char *eventType, WhmContext *context) override;
 	const char *getType() override
 	{

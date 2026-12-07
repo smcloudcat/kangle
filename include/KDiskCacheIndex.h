@@ -3,6 +3,7 @@
 #include "kasync_worker.h"
 #include "KDiskCache.h"
 #ifdef ENABLE_DB_DISK_INDEX
+#include <atomic>
 class KHttpObject;
 enum ci_operator
 {
@@ -11,17 +12,22 @@ enum ci_operator
 	ci_update,
 	ci_close,
 	ci_flush,
-	ci_load
+	ci_load,
+	// Only a caller that has stopped/drained all disk writers and scanners
+	// may request this; saveCacheIndex() alone does not provide that barrier.
+	ci_close_clean
 };
+class KDiskCacheIndex;
 struct diskCacheOperatorParam
 {
+	KDiskCacheIndex *owner;
 	ci_operator op;
 	unsigned filename1;
 	unsigned filename2;	
 	KHttpObjectDbIndex data;
 	kgl_auto_cstr url;
 };
-typedef void (*loadDiskCacheIndexCallBack) (unsigned filename1, unsigned filename2,const char *url,const char *data,int dataLen);
+typedef bool (*loadDiskCacheIndexCallBack) (unsigned filename1, unsigned filename2,const char *url,const char *data,int dataLen);
 class KDiskCacheIndex
 {
 public:
@@ -35,6 +41,8 @@ public:
 		return 0;
 	}
 	void work(diskCacheOperatorParam *param);
+	bool isShutdown() const { return shutdown_flag.load(); }
+	bool hasFailed() const { return failed_flag.load(); }
 	bool allWorkedDone()
 	{
 		return kasync_worker_empty(worker);
@@ -45,7 +53,12 @@ public:
 	}
 	virtual void close() = 0;
 	int load_count;
-protected:	
+protected:
+	// Database operations return true only on success.
+	bool beginTransaction();
+	void fail(const char *operation);
+	virtual bool finishCleanShutdown() = 0;
+	virtual bool rollback() = 0;
 	virtual bool begin() = 0;
 	virtual bool commit() = 0;
 	virtual bool add(unsigned filename1,unsigned filename2,const char *url,const char *data,int dataLen) = 0;
@@ -55,7 +68,10 @@ protected:
 private:
 	kasync_worker *worker;
 	int transaction_count;
-	bool shutdown_flag;
+	std::atomic<bool> shutdown_flag;
+	std::atomic<bool> failed_flag;
+	bool transaction_active;
+	bool flushTransaction();
 };
 extern KDiskCacheIndex *dci;
 #endif

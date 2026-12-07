@@ -17,11 +17,11 @@ var kangleCommand string
 var kangle_cmd *exec.Cmd
 
 func Reload(filename string) *http.Response {
-	resp, _ := common.Http1Client.Get("http://127.0.0.1:9911/reload?file=" + filename)
+	resp, _ := common.Http1Client.Post("http://127.0.0.1:9911/reload?file=" + filename, "application/x-www-form-urlencoded", nil)
 	return resp
 }
 func CleanAllCache() {
-	resp, err := common.Http1Client.Get("http://127.0.0.1:9911/clean_all_cache")
+	resp, err := common.Http1Client.Post("http://127.0.0.1:9911/clean_all_cache", "application/x-www-form-urlencoded", nil)
 	if err != nil {
 		panic(err)
 	}
@@ -29,12 +29,12 @@ func CleanAllCache() {
 	resp.Body.Close()
 }
 func ReloadConfig() {
-	resp, _ := common.Http1Client.Get("http://127.0.0.1:9911/reload_config")
+	resp, _ := common.Http1Client.Post("http://127.0.0.1:9911/reload_config", "application/x-www-form-urlencoded", nil)
 	common.Assert("reload_config", resp.StatusCode == 200)
 	resp.Body.Close()
 }
 func FlushDiskCache() {
-	resp, _ := common.Http1Client.Get("http://127.0.0.1:9911/flush_disk_cache.km")
+	resp, _ := common.Http1Client.Post("http://127.0.0.1:9911/flush_disk_cache.km", "application/x-www-form-urlencoded", nil)
 	common.Assert("reload_config", resp.StatusCode == 200)
 	resp.Body.Close()
 }

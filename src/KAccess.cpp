@@ -659,17 +659,17 @@ void KAccess::add_chain_form(KWStream& s, const char* vh, const KString& table_n
 	s << "<script language='javascript'>\n";
 	s << "function delmodel(model,mark){\n";
 	s << "if(confirm('are you sure to delete this model')){\n";
-	s << "	window.location='/delmodel?vh=" << vh << "&access_type=" << type
-		<< "&table_name=" << table_name
-		<< "&file=" << file
+	s << "	var f=document.createElement('form');f.method='post';f.action='/delmodel?vh=" << manage_url_component(vh) << "&access_type=" << type
+		<< "&table_name=" << manage_url_component(table_name)
+		<< "&file=" << manage_url_component(file)
 		<< "&index=" << index
 		<< "&id=" << id
-		<< "&model='+model+'&mark='+mark;\n";
+		<< "&model='+encodeURIComponent(model)+'&mark='+encodeURIComponent(mark);document.body.appendChild(f);f.submit();\n";
 	s << "}\n};\n";
 	s << "function downmodel(model,mark){\n";
-	s << "	window.location='/downmodel?vh=" << vh << "&access_type=" << type << "&table_name="
-		<< table_name << "&file=" << file << "&index=" << index << "&id=" << id
-		<< "&model='+model+'&mark='+mark;\n";
+	s << "	var f=document.createElement('form');f.method='post';f.action='/downmodel?vh=" << manage_url_component(vh) << "&access_type=" << type << "&table_name="
+		<< manage_url_component(table_name) << "&file=" << manage_url_component(file) << "&index=" << index << "&id=" << id
+		<< "&model='+encodeURIComponent(model)+'&mark='+encodeURIComponent(mark);document.body.appendChild(f);f.submit();\n";
 	s << "};\n";
 	s << "function addmodel(model,mark){\n";
 	s << "if(model!=''){\n";
@@ -795,18 +795,18 @@ KString KAccess::htmlAccess(const char* vh) {
 		<< "window.open(url,'','height=210,width=450,resize=no,scrollbars=no,toolsbar=no,top=200,left=200');\n";
 	s << "}"
 		"function tableadd() {"
-		"	tbl = prompt('" << LANG_INPUT_TABLE_MSG << ":','" << LANG_DEFAULT_INPUT_TABLE_NAME << "');"
+		"	tbl = prompt('" << manage_js_string(LANG_INPUT_TABLE_MSG) << ":','" << manage_js_string(LANG_DEFAULT_INPUT_TABLE_NAME) << "');"
 		"	if(tbl==null){ return;}"
-		"	window.location='tableadd?vh=" << vh << "&access_type=" << type << "&table_name=' + tbl;"
+		"	var f=document.createElement('form');f.method='post';f.action='tableadd?vh=" << manage_url_component(vh) << "&access_type=" << type << "&table_name=' + encodeURIComponent(tbl);document.body.appendChild(f);f.submit();"
 		"}"
 		"function tablerename(access_type,name_from){"
-		"	tbl = prompt('" << LANG_RENAME_TABLE_INPUT_MSG << "',name_from);"
+		"	tbl = prompt('" << manage_js_string(LANG_RENAME_TABLE_INPUT_MSG) << "',name_from);"
 		"	if(tbl==null){ return; }"
-		"	window.location='tablerename?vh=" << vh << "&access_type='+access_type+'&name_from='+encodeURIComponent(name_from)+'&name_to='+encodeURIComponent(tbl);"
+		"	var f=document.createElement('form');f.method='post';f.action='tablerename?vh=" << manage_url_component(vh) << "&access_type='+access_type+'&name_from='+encodeURIComponent(name_from)+'&name_to='+encodeURIComponent(tbl);document.body.appendChild(f);f.submit();"
 		"}"
 		"</script>";
 	s << "<span>";
-	s << "<form action='/accesschangefirst?access_type=" << type << "&vh=" << vh << "' method=post name=accessaddform>";
+	s << "<form action='/accesschangefirst?access_type=" << type << "&vh=" << manage_url_component(vh) << "' method=post name=accessaddform>";
 	s << LANG_REFS << ":" << katom_get((void*)&ref) << " ";
 	s << (type == REQUEST ? klang["lang_requestAccess"] : klang["lang_responseAccess"]) << " " << LANG_ACCESS_FIRST << ":";
 	s << "</span>";

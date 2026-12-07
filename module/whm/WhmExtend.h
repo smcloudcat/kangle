@@ -37,6 +37,11 @@ public:
 	virtual whm_call_ptr parse_call(const KString &call_name) {
 		return nullptr;
 	}
+	// Evaluated at the actual dispatch boundary, including events and redirects.
+	virtual bool requiresPost(whm_call_ptr target, WhmContext* context) {
+		// Unknown/local native extensions are potentially effectful.
+		return true;
+	}
 	/* @deprecated use parse_call instead */
 	virtual int call(const char* callName, const char* eventType, WhmContext* context) {
 		return WHM_CALL_NOT_FOUND;

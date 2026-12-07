@@ -23,6 +23,7 @@
 #include "ksocket.h"
 #include "KAcserver.h"
 #include "KAcserverManager.h"
+#include "KContentType.h"
 #include "KSingleAcserver.h"
 #include "KAccess.h"
 #include "utils.h"
@@ -503,8 +504,8 @@ void KAcserverManager::apiList(KWStream& s, const KString& name) {
 	for (auto it = apis.begin(); it != apis.end(); it++) {
 		m_a = (*it).second;
 		s << "<tr bgcolor='white'><td>";
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/delapi?name=";
-		s << m_a->name << "';}\">" << LANG_DELETE << "</a>]";
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/delapi?name=";
+		s << manage_url_component(m_a->name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 		s << "[<a href='/apilist?action=edit&name=" << m_a->name << "'>" << LANG_EDIT << "</a>]";
 
 		s << "</td>";
@@ -589,8 +590,8 @@ void KAcserverManager::cmdList(KWStream& s, const KString& name) {
 		s << "<tr bgcolor='" << color
 			<< "'><td>";
 
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/delcmd?name=";
-		s << m_a->name << "';}\">" << LANG_DELETE
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/delcmd?name=";
+		s << manage_url_component(m_a->name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE
 			<< "</a>]";
 		s << "[<a href='/extends?item=3&action=edit&name=" << m_a->name << "'>"
 			<< LANG_EDIT << "</a>]";
@@ -707,10 +708,10 @@ void KAcserverManager::acserverList(KWStream& s, const KString& name) {
 	for (auto it = acservers.begin(); it != acservers.end(); it++) {
 		m_a = (*it).second;
 		s << "<tr><td>";
-		s << "[<a href=\"javascript:if(confirm('" << LANG_CONFIRM_DELETE
-			<< m_a->name;
-		s << "')){ window.location='/acserverdelete?name=" << m_a->name
-			<< "';}\">" << LANG_DELETE << "</a>]";
+		s << "[<a href=\"javascript:if(confirm('" << manage_js_string(LANG_CONFIRM_DELETE)
+			<< manage_js_string(m_a->name);
+		s << "')){ var f=document.createElement('form');f.method='post';f.action='/acserverdelete?name=" << manage_url_component(m_a->name)
+			<< "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 		s << "[<a href=\"/acserver?name=" << m_a->name << "\">" << LANG_EDIT
 			<< "</a>]";
 		s << "</td><td>" << m_a->name << "</td><td>";

@@ -7,6 +7,7 @@
 #include <vector>
 #include <list>
 #include "KVirtualHostProcess.h"
+#include "KContentType.h"
 #include "KAsyncFetchObject.h"
 #include "KCmdPoolableRedirect.h"
 #include "lang.h"
@@ -40,8 +41,8 @@ void getProcessInfo(const USER_T &user,const KString &name,KProcess *process,KPo
 {
 	//time_t totalTime = time(NULL) - process->startTime;
 	s << "<tr>";
-	s << "<td>[<a href='/process_kill?name=" << name << "&user=" << user;
-	s << "&pid=" << process->getProcessId() << "'>" << klang["kill"] << "</a>]</td>";
+	s << "<td><form method='post' action='/process_kill?name=" << manage_url_component(name) << "&user=" << manage_url_component(user);
+	s << "&pid=" << process->getProcessId() << "'><button type='submit'>" << klang["kill"] << "</button></form></td>";
 	s << "<td>" << user << "</td>";
 	s << "<td >" << process->getProcessId() << "</td>";
 //{{ent

@@ -47,16 +47,19 @@ WhmPackage* WhmPackageManage::find(const char* name) {
 	}
 	return (*it).second;
 }
-WhmPackage* WhmPackageManage::load(const char* file) {
+WhmPackage* WhmPackageManage::load(const char* file, bool trusted) {
 	lock.Lock();
 	if (!flush_thread_started) {
 		flush_thread_started = true;
 		register_gc_service(flushThread, NULL);
 	}
-	WhmPackage* package = find(file);
+	// A privileged parse must never satisfy an untrusted request (or vice versa).
+	std::string key = trusted ? "trusted:" : "public:";
+	key += file;
+	WhmPackage* package = find(key.c_str());
 	if (package == NULL) {
 		KXml xml;
-		package = new WhmPackage();
+		package = new WhmPackage(trusted);
 		package->setFile(file);
 		try {
 			xml.setEvent(package);
@@ -67,7 +70,7 @@ WhmPackage* WhmPackageManage::load(const char* file) {
 			lock.Unlock();
 			return NULL;
 		}
-		packages[file] = package;
+		packages[key] = package;
 	}
 	if (package) {
 		package->addRef();

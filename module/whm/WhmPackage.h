@@ -17,7 +17,7 @@
  */
 class WhmPackage: public KXmlEvent, public KAtomCountable {
 public:
-	WhmPackage();	
+	explicit WhmPackage(bool trusted = false);
 	int process(const char *callName,WhmContext *context);
 	int getInfo(WhmContext *context);
 	void flush();
@@ -43,6 +43,8 @@ private:
 	std::map<KString, WhmExtend *> extends;
 	WhmCallMap *curCallable;
 	WhmExtend *curExtend;
+	// Supplied by the server, never by package XML.
+	const bool trusted;
 	KString file;
 	KString version;
 };

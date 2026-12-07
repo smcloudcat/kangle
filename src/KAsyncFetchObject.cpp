@@ -360,6 +360,19 @@ KGL_RESULT KAsyncFetchObject::ReadBody(KHttpRequest* rq) {
 			got = 0;
 		}
 		if (got == 0) {
+			// EOF is not a framing terminator for a declared-length or chunked
+			// response. Pass the failure through body.close (including cache),
+			// and never return this connection to the upstream pool.
+			if (!KBIT_TEST(rq->sink->data.flags, RQ_CONNECTION_UPGRADE) &&
+				rq->sink->data.meth != METH_HEAD && !pop_header.no_body &&
+				(((pop_header.proto == Proto_http || pop_header.proto == Proto_spdy) &&
+				  pop_header.has_content_length && !pop_header.upstream_is_chunk && pop_header.response_remaining > 0) ||
+				 (pop_header.upstream_is_chunk && body.ctx && !is_dechunk_body_end(&body)))) {
+				pop_header.keep_alive_time_out = -1;
+				rq->ctx.upstream_expected_done = 0;
+				KBIT_SET(rq->sink->data.flags, RQ_UPSTREAM_ERROR);
+				return KGL_EDATA_FORMAT;
+			}
 			expectDone(rq);
 			KHttpHeader* header = client->get_trailer();
 			while (header) {
@@ -390,29 +403,46 @@ KGL_RESULT KAsyncFetchObject::ReadHeader(KHttpRequest* rq, kfiber** post_fiber) 
 		return on_read_head_success(rq, post_fiber);
 	}
 #endif
-	KGL_RESULT result = client->read_header();
-	if (result != KGL_ENOT_SUPPORT) {
-		if (result == KGL_OK) {
-			return on_read_head_success(rq, post_fiber);
-		}
-		return result;
-	}
-	client->set_no_delay(false);
-	int len;
+	bool raw_headers = false;
 	for (;;) {
-		char* buf = (char*)getUpstreamBuffer(&len);
-		int got = client->read(buf, len);
-		if (got <= 0) {
-			return received_data ? KGL_EDATA_FORMAT : KGL_ESOCKET_BROKEN;
+		if (!raw_headers) {
+			KGL_RESULT result = client->read_header();
+			if (result != KGL_ENOT_SUPPORT) {
+				if (result != KGL_OK) return result;
+				bool interim = pop_header.is_interim_response ||
+					(pop_header.is_100_continue && KBIT_TEST(rq->sink->data.flags, RQ_HAVE_EXPECT) && *post_fiber == nullptr);
+				result = on_read_head_success(rq, post_fiber);
+				if (result != KGL_OK || !interim) return result;
+				continue;
+			}
+			raw_headers = true;
+			client->set_no_delay(false);
 		}
-		received_data = true;
-		ks_write_success(&us_buffer, got);
+		// An informational response may share a read with the final header
+		// and body. Always consume its saved suffix before reading again.
+		if (us_buffer.used == 0) {
+			int len;
+			char* buf = (char*)getUpstreamBuffer(&len);
+			int got = client->read(buf, len);
+			if (got <= 0) {
+				return received_data ? KGL_EDATA_FORMAT : KGL_ESOCKET_BROKEN;
+			}
+			received_data = true;
+			ks_write_success(&us_buffer, got);
+		}
 		char* data = us_buffer.buf;
 		char* end = data + us_buffer.used;
 		switch (parse_unknow_header(rq, &data, end)) {
 		case kgl_parse_finished:
+		{
 			ks_save_point(&us_buffer, data);
-			return on_read_head_success(rq, post_fiber);
+			bool interim = pop_header.is_interim_response ||
+				(pop_header.is_100_continue && KBIT_TEST(rq->sink->data.flags, RQ_HAVE_EXPECT) && *post_fiber == nullptr);
+			KGL_RESULT result = on_read_head_success(rq, post_fiber);
+			if (result != KGL_OK || !interim) return result;
+			memset(&parser, 0, sizeof(parser));
+			continue;
+		}
 		case kgl_parse_continue:
 			if (parser.header_len > MAX_HTTP_HEAD_SIZE) {
 				return KGL_EDATA_FORMAT;
@@ -420,19 +450,25 @@ KGL_RESULT KAsyncFetchObject::ReadHeader(KHttpRequest* rq, kfiber** post_fiber) 
 			ks_save_point(&us_buffer, data);
 			break;
 		case kgl_parse_want_read:
-			//ajp协议会发送一个JK_AJP13_GET_BODY_CHUNK过来，此时要发送一个空的数据包过去
-			if (*post_fiber) {
-				break;
-			}
-			if (SendPost(rq) != KGL_OK) {
+			// Retire the AJP request packet before appending the next one.
+			ks_save_point(&us_buffer, data);
+			// AJP may request an empty request-body packet while reading headers.
+			if (!*post_fiber && SendPost(rq) != KGL_OK) {
 				return KGL_ESOCKET_BROKEN;
 			}
 			break;
 		default:
 			return KGL_EDATA_FORMAT;
 		}
+		// An incomplete parse can retain a partial line. Append more bytes
+		// instead of repeatedly parsing that same suffix without progress.
+		int len;
+		char* buf = (char*)getUpstreamBuffer(&len);
+		int got = client->read(buf, len);
+		if (got <= 0) return KGL_EDATA_FORMAT;
+		received_data = true;
+		ks_write_success(&us_buffer, got);
 	}
-	return KGL_EUNKNOW;
 }
 KGL_RESULT KAsyncFetchObject::ProcessPost(KHttpRequest* rq) {
 	while (KBIT_TEST(rq->sink->data.flags, RQ_CONNECTION_UPGRADE) || in->f->body.get_left(in->body_ctx) != 0) {
@@ -661,7 +697,8 @@ KGL_RESULT KAsyncFetchObject::on_read_head_success(KHttpRequest* rq, kfiber** po
 				return ret;
 			}
 		}
-		return ReadHeader(rq, post_fiber);
+		// ReadHeader owns the loop and retains any unread response bytes.
+		return KGL_OK;
 	}
 #ifdef HTTP_PROXY
 	if (rq->sink->data.meth == METH_CONNECT) {
@@ -692,7 +729,8 @@ KGL_RESULT KAsyncFetchObject::on_read_head_success(KHttpRequest* rq, kfiber** po
 			if (ret != KGL_END) {
 				return ret;
 			}
-			return ReadHeader(rq, post_fiber);
+			// ReadHeader owns the loop and retains any unread response bytes.
+			return KGL_OK;
 		}
 	}
 	return PushHeaderFinished(rq);
@@ -860,6 +898,7 @@ KGL_RESULT KAsyncFetchObject::PushHeader(KHttpRequest* rq, const char* attr, int
 		if (pop_header.upstream_is_chunk) pop_header.keep_alive_time_out = -1;
 		pop_header.has_content_length=1;
 		pop_header.response_length=content_length;
+		pop_header.response_remaining=content_length;
 		if (rq->sink->data.meth == METH_HEAD) {
 			rq->ctx.left_read = 0;
 		} else {
@@ -911,6 +950,12 @@ KGL_RESULT KAsyncFetchObject::ParseBody(KHttpRequest* rq, char** data, char* end
 		//no body response (HEAD/204/304...), discard the upstream body.
 		(*data) += len;
 		return KGL_OK;
+	}
+	if (pop_header.has_content_length && !pop_header.upstream_is_chunk &&
+		!KBIT_TEST(rq->sink->data.flags, RQ_CONNECTION_UPGRADE)) {
+		// Track bytes received from the origin, not the length a response
+		// filter may have rewritten for the downstream representation.
+		pop_header.response_remaining -= KGL_MIN(pop_header.response_remaining, (int64_t)len);
 	}
 	KGL_RESULT result = PushBody(rq, &body, *data, (int)len);
 	(*data) += len;

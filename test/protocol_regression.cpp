@@ -21,6 +21,41 @@
 #include "KUrl.h"
 #include <errno.h>
 #include "kselectable.h"
+#ifdef _WIN32
+#include <io.h>
+#endif
+
+// Exercise the real KFile sink, including vsnprintf's required-size semantics.
+static void check_log_format_bounds() {
+    for (size_t length : {size_t(0), size_t(510), size_t(511), size_t(512),
+                          size_t(513), size_t(65536)}) {
+        FILE* output = tmpfile();
+        assert(output);
+        KFile file;
+#ifdef _WIN32
+        file.setHandle(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(output))));
+#else
+        file.setHandle(fileno(output));
+#endif
+        std::string input(length, 'x');
+        int expected = length < 512 ? (int)length : 511;
+        assert(file.fprintf("%s", input.c_str()) == expected);
+        // The FILE owns this handle; KFile must not close it a second time.
+        file.stealHandle();
+        assert(fseek(output, 0, SEEK_END) == 0);
+        assert(ftell(output) == expected);
+        rewind(output);
+        char actual[512] = {};
+        assert(fread(actual, 1, sizeof(actual), output) == (size_t)expected);
+        std::string wanted = input.substr(0, expected);
+        if (length >= 512) {
+            const std::string marker = "...[truncated]";
+            wanted.replace(wanted.size() - marker.size(), marker.size(), marker);
+        }
+        assert(std::string(actual, expected) == wanted);
+        fclose(output);
+    }
+}
 
 #ifdef ENABLE_KSSL_BIO
 static int tls_retries;
@@ -350,6 +385,7 @@ static void check_xml() {
 }
 
 int main() {
+    check_log_format_bounds();
 #ifdef ENABLE_KSSL_BIO
     check_tls_stale_errno();
 #endif

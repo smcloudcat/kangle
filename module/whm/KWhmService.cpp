@@ -11,6 +11,20 @@
 #include "WhmContext.h"
 #include "WhmPackageManage.h"
 #include "KHttpPost.h"
+#include "http.h"
+
+static bool whm_has_query_password(const KUrlValue& query) {
+	if (query.getx("password") || query.getx("passwd") ||
+		query.getx("admin_passwd") || query.getx("admin_password")) {
+		return true;
+	}
+	for (auto it = query.subs.begin(); it != query.subs.end(); ++it) {
+		if (whm_has_query_password(*it->second)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 KWhmService::KWhmService() {
 	// TODO Auto-generated constructor stub
@@ -24,8 +38,19 @@ bool KWhmService::service(KServiceProvider *provider) {
 	WhmContext context(provider);
 	KUrlValue *uv = context.getUrlValue();
 	uv->parse(provider->getQueryString());
+	// Reject even empty/query-and-body duplicate secrets, before any dispatch.
+	if (whm_has_query_password(*uv)) {
+		provider->sendUnknowHeader("Cache-Control", "no-cache,no-store");
+		provider->sendStatus(STATUS_FORBIDEN, "Passwords require POST body");
+		return true;
+	}
 	INT64 contentLength = provider->getContentLength();
 	if(contentLength > 0){
+		if (provider->getMethod() != METH_POST) {
+			provider->sendUnknowHeader("Allow", "POST");
+			provider->sendStatus(405, "POST required for request body");
+			return true;
+		}
 		if (contentLength > MAX_POST_SIZE) {
 			return false;
 		}
@@ -36,17 +61,19 @@ bool KWhmService::service(KServiceProvider *provider) {
 		if(!httpPost.readData(provider->getInputStream())){
 			return false;
 		}
+		// KUrlValue::put uses emplace: preserve query-first routing/parameter
+		// compatibility. Query secrets were rejected before this merge.
 		httpPost.parse(uv);
 	}
 	provider->sendUnknowHeader("Cache-Control","no-cache,no-store");
 	{
 		/* set by the server for admin-port requests; clients cannot send it */
-		char value[8];
+		char value[8] = {0};
 		int len = sizeof(value);
 		context.trusted = provider->getEnv("KANGLE_MANAGE", value, &len) && strcmp(value, "1") == 0;
 	}
 	context.buildVh();
-	WhmPackage *package = packageManage.load(provider->getFileName());
+	WhmPackage *package = packageManage.load(provider->getFileName(), context.trusted);
 	if (package == NULL) {
 		provider->sendStatus(STATUS_NOT_FOUND, "Not Found");
 		return true;

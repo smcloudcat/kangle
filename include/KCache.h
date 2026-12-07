@@ -178,6 +178,12 @@ public:
 #ifdef MALLOCDEBUG
 	void freeAllObject()
 	{
+		// Debug shutdown must not free an active move's raw-pointer batch.
+		// Do not wait here: its fiber may need this same selector to resume.
+		MoveGuard move_guard(*this);
+		if (!move_guard.entered()) {
+			return;
+		}
 		for (int i=0;i<2;i++) {
 			objList[i].free_all_cache();
 		}
@@ -284,6 +290,37 @@ public:
 }
 	friend class KObjectList;
 private:
+	// A move batch retains raw pointers while doing yielding disk I/O. Admit
+	// only one batch across both lists; never hold an OS mutex across that I/O.
+	// A concurrent/reentrant caller skips this round rather than blocking the
+	// selector thread that may be needed to resume the active batch.
+	class MoveGuard
+	{
+	public:
+		explicit MoveGuard(KCache &owner) : owner(owner), acquired(false)
+		{
+			owner.lock();
+			if (!owner.move_in_progress) {
+				owner.move_in_progress = true;
+				acquired = true;
+			}
+			owner.unlock();
+		}
+		~MoveGuard()
+		{
+			if (acquired) {
+				owner.lock();
+				owner.move_in_progress = false;
+				owner.unlock();
+			}
+		}
+		bool entered() const { return acquired; }
+	private:
+		MoveGuard(const MoveGuard &);
+		MoveGuard &operator=(const MoveGuard &);
+		KCache &owner;
+		bool acquired;
+	};
 	void lock()
 	{
 		cacheLock.Lock();
@@ -297,6 +334,7 @@ private:
 	int count;
 	int mem_count;
 	int disk_count;
+	bool move_in_progress; // protected by cacheLock, including admission/release
 	KMutex cacheLock;
 	KObjectList objList[2];
 	KHttpObjectHash objHash[HASH_SIZE];

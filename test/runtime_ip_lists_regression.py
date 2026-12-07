@@ -52,7 +52,7 @@ def main():
             shutil.copy2(str(Path(args.webadmin) / name), str(root / 'webadmin' / name))
         for name in ('ready', 'g', 'v', 'w', 'check-white'):
             (root / 'www' / name).write_text('ready')
-        (root / 'www/seed.whm').write_text("<package><extend name='core' type='core'/><call name='report_ip' extend='core' scope='public'/><call name='black_list' extend='core' scope='public'/></package>")
+        (root / 'webadmin/seed.whm').write_text("<package><extend name='core' type='core'/><call name='report_ip' extend='core'/><call name='black_list' extend='core'/></package>")
         helper = root / 'bin/firewall.py'
         helper.write_text("import sys\nwith open(sys.argv[1], 'a') as f: f.write(sys.argv[2]+' '+sys.argv[3]+'\\n')\n")
         admin_port, web_port = free_port(), free_port()
@@ -89,7 +89,6 @@ def main():
         for name in ('one.test', 'two.test'):
             vh = ET.SubElement(config, 'vh', name=name, doc_root='www', inherit='on')
             ET.SubElement(vh, 'host').text = name
-            ET.SubElement(vh, 'map', path='/seed.whm', extend='api:whm', allow_method='*')
             request = ET.SubElement(vh, 'request', action='allow')
             chain = ET.SubElement(ET.SubElement(request, 'table', name='BEGIN'), 'chain', action='continue')
             ET.SubElement(chain, 'acl_path', path='/v')

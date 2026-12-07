@@ -4,7 +4,7 @@ import { ref } from 'vue';
 const result = ref(0);
 function reboot() {
     result.value = 1;
-    fetch('/core.whm?whm_call=reboot&format=json').then((res) => {
+    fetch('/core.whm?whm_call=reboot&format=json', { method: 'POST' }).then((res) => {
         return res.json();
     }).then((json) => { result.value = json.result; }).catch((e)=>{
        

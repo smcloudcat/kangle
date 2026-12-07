@@ -243,9 +243,17 @@ public:
 	}
 	int vfprintf(const char *fmt, va_list ap)
 	{
-		int len;
 		char buf[512];
-		len = vsnprintf(buf, sizeof(buf), fmt, ap);
+		int len = vsnprintf(buf, sizeof(buf), fmt, ap);
+		if (len < 0) {
+			return -1;
+		}
+		// vsnprintf returns the required length, not the bytes stored in buf.
+		if (len >= (int)sizeof(buf)) {
+			static const char marker[] = "...[truncated]";
+			len = (int)sizeof(buf) - 1;
+			memcpy(buf + len - (sizeof(marker) - 1), marker, sizeof(marker) - 1);
+		}
 		return write(buf, len);
 	}
 	int fprintf(const char *fmt, ...)

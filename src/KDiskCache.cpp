@@ -286,19 +286,32 @@ int get_index_scan_progress()
 {
 	return (index_scan_state.first_index * 100) / CACHE_DIR_MASK1;
 }
-bool saveCacheIndex()
+bool saveCacheIndex(bool close_index)
 {
 	klog(KLOG_ERR, "save cache index now...\n");
+#ifdef ENABLE_DB_DISK_INDEX
+	if (!dci || dci->isShutdown() || dci->hasFailed()) {
+		return false;
+	}
+#else
+	(void)close_index;
+#endif
 #ifndef NDEBUG
 	cache.flush_mem_to_disk();
 #endif
 	cache.syncDisk();
 #ifdef ENABLE_DB_DISK_INDEX
-	if (dci) {
-		dci->start(ci_close, NULL);
-		while (!dci->allWorkedDone()) {
-			my_msleep(100);			
-		}
+	// Online saves commit metadata without terminating the index. This queue
+	// wait is NOT a disk-writer/scanner barrier, including during shutdown.
+	// Terminal closes must retain dirty until that lifecycle barrier exists.
+	dci->start(close_index ? ci_close : ci_flush, NULL);
+	while (!dci->allWorkedDone()) {
+		my_msleep(100);
+	}
+	if (dci->hasFailed() ||
+		(close_index ? !dci->isShutdown() :
+		 (dci->isShutdown() || cache.is_disk_shutdown()))) {
+		return false;
 	}
 #endif
 	klog(KLOG_ERR,"save cache index done.\n");
@@ -569,11 +582,11 @@ void init_disk_cache(bool firstTime)
 		if (dci->open(sqliteIndex.c_str())) {
 			dci->start(ci_load, NULL);
 		} else {
-			klog(KLOG_ERR, "recreate the disk cache index database\n");
+			// An open failure may be transient. Preserve the only index rather
+			// than unlinking it and reporting an empty replacement as usable.
+			klog(KLOG_ERR, "disk cache index open failed; disk cache remains disabled\n");
+			cache.shutdown_disk(true);
 			dci->close();
-			unlink(sqliteIndex.c_str());
-			dci->create(sqliteIndex.c_str());
-			rescan_disk_cache();
 		}
 	} else {
 		if (!dci->create(sqliteIndex.c_str())) {

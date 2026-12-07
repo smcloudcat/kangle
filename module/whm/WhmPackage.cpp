@@ -15,7 +15,7 @@
 #include "WhmCore.h"
 
 using namespace std;
-WhmPackage::WhmPackage() {
+WhmPackage::WhmPackage(bool trusted) : trusted(trusted) {
 	curCallable = NULL;
 	curExtend = NULL;
 }
@@ -199,6 +199,14 @@ bool WhmPackage::startElement(KXmlContext *context) {
 			return false;
 		}
 		KString type = context->attribute["type"];
+		// Reject privileged extensions before construction or init: DSO init
+		// executes native code, even when no call has been authorized yet.
+		if (!trusted && (type == "core" || type == "shell" ||
+			(type.empty() && (!context->attribute["dso"].empty() ||
+			!context->attribute["cmd"].empty())))) {
+			WhmError("untrusted package cannot load privileged extend\n");
+			return false;
+		}
 		if (type.size()>0) {
 			//have type attribute
 			if (type=="shell") {
@@ -261,7 +269,7 @@ bool WhmPackage::startElement(KXmlContext *context) {
 		shell->include(static_cast<WhmShell *>(extend));		
 	}
 	if (curExtend) {
-		curExtend->startElement(context);
+		return curExtend->startElement(context);
 	}
 	return true;
 }

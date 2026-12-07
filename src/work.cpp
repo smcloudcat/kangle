@@ -464,41 +464,96 @@ KGL_RESULT stageHttpManageLogin(KHttpRequest* rq) {
 		<< "config.xml</body></html>";
 	return send_auth2(rq, &buffer);
 }
-/* Browsers resend cached admin credentials on any request to the admin port,
- * so a page on another site could run admin actions (all plain GET links)
- * through an image, link or form. Refuse what a browser marks as cross-site.
- * Scripts and API clients send none of these headers and are not affected. */
+/* Legacy webadmin still uses GET actions. Validate the browser's origin rather
+ * than banning GET, and retain headerless CLI/Basic-auth automation. This is
+ * defense in depth pending a POST + CSRF-token migration of all actions. */
 static bool is_cross_site_manage_request(KHttpRequest* rq) {
-	/* The homepage is only a frameset and changes nothing. Panels link to it
-	 * (Easypanel's "enter kangle console"), also from https to http, which a
-	 * browser calls cross-site. The frames it loads are same-origin. */
+	/* Only the inert entry frameset may be opened from an external panel.
+	 * Never extend this exception to .whm files or action URLs. */
 	if (rq->sink->data.meth == METH_GET && rq->sink->data.url->path != NULL &&
 		strcmp(rq->sink->data.url->path, "/") == 0) {
 		return false;
 	}
 	kgl_str_t value;
 	if (rq->get_http_value(_KS("Sec-Fetch-Site"), &value)) {
-		return kgl_mem_case_same(value.data, value.len, _KS("cross-site"));
+		// same-site is NOT same-origin (ports and sibling hosts differ).
+		if (!kgl_mem_case_same(value.data, value.len, _KS("same-origin"))) {
+			return true;
+		}
+		// Do not let Fetch Metadata mask a contradictory Origin/Referer.
 	}
-	/* older browsers: compare the host of Origin, else of Referer */
-	if (!rq->get_http_value(_KS("Origin"), &value) && !rq->get_http_value(_KS("Referer"), &value)) {
+	bool is_origin = rq->get_http_value(_KS("Origin"), &value);
+	if (!is_origin && !rq->get_http_value(_KS("Referer"), &value)) {
 		return false;
 	}
-	const char* host = rq->sink->data.raw_url.host;
+	const KUrl& target = rq->sink->data.raw_url;
 	std::string text(value.data, value.len);
 	if (text.compare(0, 7, "http://") != 0 && text.compare(0, 8, "https://") != 0) {
-		/* "null" and other opaque origins */
-		return true;
+		return true; // opaque/null origins and non-HTTP URLs
 	}
-	/* Origin has no path, whereas parse_url expects one. */
-	if (text.find('/', text.find("://") + 3) == std::string::npos) {
-		text += '/';
+	// Fail closed on ambiguous authorities, embedded NULs and userinfo.
+	if (text.find_first_of("\r\n\t \\") != std::string::npos ||
+		text.find('\0') != std::string::npos) return true;
+	size_t authority_start = text.find("://") + 3;
+	size_t authority_end = text.find_first_of("/?#", authority_start);
+	std::string authority = text.substr(authority_start, authority_end - authority_start);
+	if (authority.empty() || authority.find('@') != std::string::npos ||
+		(is_origin && authority_end != std::string::npos)) return true;
+	// Do not rely on a general URL parser's permissive atoi-style port parsing.
+	size_t port_start = std::string::npos;
+	if (authority[0] == '[') {
+		size_t close = authority.find(']');
+		if (close == std::string::npos) return true;
+		if (close + 1 < authority.size()) {
+			if (authority[close + 1] != ':') return true;
+			port_start = close + 2;
+		}
+	} else {
+		size_t colon = authority.find(':');
+		if (colon != std::string::npos) port_start = colon + 1;
 	}
+	if (port_start != std::string::npos) {
+		if (port_start == authority.size()) return true;
+		unsigned int port = 0;
+		for (size_t i = port_start; i < authority.size(); ++i) {
+			if (authority[i] < '0' || authority[i] > '9') return true;
+			port = port * 10 + (authority[i] - '0');
+			if (port > 65535) return true;
+		}
+		if (port == 0) return true;
+	}
+	// parse_url expects a path even for Origin's authority-only URL.
+	if (authority_end == std::string::npos) text += '/';
 	KUrl from(false);
-	if (host == NULL || !parse_url(text.c_str(), &from) || from.host == NULL) {
+	if (target.host == NULL || !parse_url(text.c_str(), &from) || from.host == NULL) {
 		return true;
 	}
-	return strcasecmp(from.host, host) != 0;
+	return strcasecmp(from.host, target.host) != 0 || from.port != target.port ||
+		KBIT_TEST(from.flags, KGL_URL_ORIG_SSL) != KBIT_TEST(target.flags, KGL_URL_ORIG_SSL);
+}
+// Deliberately scoped migration: read pages stay GET; these runtime/configuration
+// mutations require POST for both browser and headerless Basic-auth clients.
+// This supplements (does not replace) the same-origin browser check above.
+// TODO: add a session-bound CSRF token once the native/Basic-auth session
+// lifecycle is defined; POST alone is not a complete CSRF defense.
+static bool manage_action_requires_post(const char* path) {
+	static const char* actions[] = {
+		"/reboot", "/reboot_submit", "/clean_all_cache", "/scan_disk_cache.km",
+		"/flush_disk_cache.km", "/format_disk_cache_dir.km",
+		"/reload", "/reload_config", "/reload_vh",
+		"/deletelisten", "/newlisten", "/configsubmit", "/vhbase",
+		"/tableadd", "/tabledel", "/tableempty", "/tablerename",
+		"/downchain", "/accesschangefirst", "/delchain", "/addchain",
+		"/editchain", "/delmodel", "/downmodel",
+		"/macserveradd", "/del_macserver", "/macserver_node",
+		"/acserveradd", "/acserveredit", "/acserverdelete",
+		"/cmdform", "/delcmd", "/apiform", "/delapi",
+		"/changelang", "/process_kill", "/clear_runtime_ip_list"
+	};
+	for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); ++i) {
+		if (strcmp(path, actions[i]) == 0) return true;
+	}
+	return false;
 }
 KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 
@@ -517,9 +572,11 @@ KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 		klog(KLOG_WARNING, "[ADMIN_CROSS_SITE] %s %s\n", ips, rq->sink->data.raw_url.path);
 		return send_error2(rq, STATUS_FORBIDEN, "cross-site request to the admin port refused");
 	}
-	klog(KLOG_NOTICE, "[ADMIN_SUCCESS]%s %s%s%s\n",
-		ips, rq->sink->data.raw_url.path,
-		(rq->sink->data.raw_url.param ? "?" : ""), (rq->sink->data.raw_url.param ? rq->sink->data.raw_url.param : ""));
+	if (manage_action_requires_post(rq->sink->data.url->path) && rq->sink->data.meth != METH_POST) {
+		return send_error2(rq, 405, "POST required for this management action");
+	}
+	// Query parameters may contain passwords or API credentials. Never log them.
+	klog(KLOG_NOTICE, "[ADMIN_SUCCESS]%s %s\n", ips, rq->sink->data.raw_url.path);
 	bool is_static = false;
 	if (strcmp(rq->sink->data.url->path, "/") == 0) {
 		KFileName file;

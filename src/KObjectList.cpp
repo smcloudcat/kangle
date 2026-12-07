@@ -58,6 +58,10 @@ int KObjectList::save_disk_index(KFile *fp)
 #endif
 void KObjectList::swap_all_obj()
 {
+	KCache::MoveGuard move_guard(cache);
+	if (!move_guard.entered()) {
+		return;
+	}
 	KBufferFile bf;
 	cache.lock();
 	KHttpObject *obj = l_head;
@@ -167,6 +171,13 @@ void KObjectList::dead_count(int &count)
 }
 int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swapout_flag)
 {
+	// Keep admission until every raw pointer in the temporary batch has been
+	// processed, including swapout_result() and its final release(). Other
+	// purge/clean operations only mark objects dead and do not remove them.
+	KCache::MoveGuard move_guard(cache);
+	if (!move_guard.entered()) {
+		return 0;
+	}
 	bool is_dead = true;
 	int dead_obj_count = 0;
 	cache.lock();

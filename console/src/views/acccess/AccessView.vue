@@ -64,7 +64,7 @@ function toggle_chain(table: TableView) {
 }
 function del_table(table: TableView) {
     if (confirm('您确定要删除表吗？')) {
-        fetch(get_whm_url('del_table') + '&name=' + table.name).then((res) => res.json()).then((json) => {
+        fetch(get_whm_url('del_table') + '&name=' + table.name, { method: 'POST' }).then((res) => res.json()).then((json) => {
             flush_table();
         });
     }
@@ -74,7 +74,7 @@ function new_table() {
     if (table == null) {
         return;
     }
-    fetch(get_whm_url('add_table') + '&name=' + table).then((res) => res.json()).then((json) => {
+    fetch(get_whm_url('add_table') + '&name=' + table, { method: 'POST' }).then((res) => res.json()).then((json) => {
         flush_table();
     });
 }

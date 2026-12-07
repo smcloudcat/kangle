@@ -26,7 +26,7 @@ function delVirtualHost(vh: any) {
     if (!confirm("确定要删除 " + vh.name + "?")) {
         return;
     }
-    fetch(get_whm_url('vh_action',vh.name)+'&action=vh_delete').then((res) => res.json()).then((json) => {
+    fetch(get_whm_url('vh_action',vh.name)+'&action=vh_delete', { method: 'POST' }).then((res) => res.json()).then((json) => {
         flushVirtualHost();
     });
 }

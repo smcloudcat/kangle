@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <vector>
 #include "KTable.h"
+#include "KContentType.h"
 #include "KChain.h"
 #include "KModelManager.h"
 #include "kmalloc.h"
@@ -152,15 +153,15 @@ void KTable::dump_chain(kgl::serializable* s) {
 void KTable::htmlTable(KWStream& s, const char* vh, u_short accessType) {
 	s << name << "," << LANG_REFS << get_ref();
 	if (name != BEGIN_TABLE && !(accessType == RESPONSE && name == "POSTMAP")) {
-		s << "[<a href=\"javascript:if(confirm('" << LANG_CONFIRM_DELETE << name
-			<< "')){ window.location='tabledel?vh=" << vh << "&access_type=" << accessType
-			<< "&table_name=" << name << "';}\">" << LANG_DELETE << "</a>]";
+		s << "[<a href=\"javascript:if(confirm('" << manage_js_string(LANG_CONFIRM_DELETE) << manage_js_string(name)
+			<< "')){ var f=document.createElement('form');f.method='post';f.action='tabledel?vh=" << manage_url_component(vh) << "&access_type=" << accessType
+			<< "&table_name=" << manage_url_component(name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 	}
-	s << "[<a href=\"javascript:if(confirm('" << LANG_CONFIRM_EMPTY << name
-		<< "')){ window.location='tableempty?vh=" << vh << "&access_type=" << accessType
-		<< "&table_name=" << name << "';}\">" << LANG_EMPTY << "</a>]";
+	s << "[<a href=\"javascript:if(confirm('" << manage_js_string(LANG_CONFIRM_EMPTY) << manage_js_string(name)
+		<< "')){ var f=document.createElement('form');f.method='post';f.action='tableempty?vh=" << manage_url_component(vh) << "&access_type=" << accessType
+		<< "&table_name=" << manage_url_component(name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_EMPTY << "</a>]";
 	if (name != BEGIN_TABLE && !(accessType == RESPONSE && name == "POSTMAP")) {
-		s << "[<a href=\"javascript:tablerename(" << accessType << ",'" << name << "');\">"
+		s << "[<a href=\"javascript:tablerename(" << accessType << ",'" << manage_js_string(name) << "');\">"
 			<< LANG_RENAME << "</a>]";
 	}
 	s << "<table border=1 cellspacing=0 width=100%><tr>";
@@ -177,33 +178,33 @@ void KTable::htmlTable(KWStream& s, const char* vh, u_short accessType) {
 			last_file = chain_file.first.name;
 			s << "<tr><td>";
 			s << "[<a href=\"javascript:if(confirm('confirm delete chain";
-			s << "')){ window.location='/delchain?vh=" << vh
-				<< "&file=" << chain_file.first.name
+			s << "')){ var f=document.createElement('form');f.method='post';f.action='/delchain?vh=" << manage_url_component(vh)
+				<< "&file=" << manage_url_component(chain_file.first.name)
 				<< "&access_type=" << accessType
 				<< "&id=" << j
-				<< "&table_name=" << name << "';}\">"
+				<< "&table_name=" << manage_url_component(name) << "';document.body.appendChild(f);f.submit();}\">"
 				<< LANG_DELETE << "</a>]"
 
-				<< "[<a href='/editchainform?vh=" << vh
-				<< "&file=" << chain_file.first.name
+				<< "[<a href='/editchainform?vh=" << manage_url_component(vh)
+				<< "&file=" << manage_url_component(chain_file.first.name)
 				<< "&index=" << chain_file.first.index
 				<< "&access_type=" << accessType
 				<< "&id=" << j
-				<< "&table_name=" << name
+				<< "&table_name=" << manage_url_component(name)
 				<< "'>" << LANG_EDIT << "</a>]";
 
-			s << "[<a href='/addchain?vh=" << vh
-				<< "&file=" << chain_file.first.name
+			s << "[<a href=\"javascript:var f=document.createElement('form');f.method='post';f.action='/addchain?vh=" << manage_url_component(vh)
+				<< "&file=" << manage_url_component(chain_file.first.name)
 				<< "&access_type=" << accessType
 				<< "&id=" << j
-				<< "&table_name=" << name
-				<< "'>" << LANG_INSERT << "</a>]";
+				<< "&table_name=" << manage_url_component(name)
+				<< "';document.body.appendChild(f);f.submit();\">" << LANG_INSERT << "</a>]";
 			if (j + 1 < chain_file.second.size()) {
-				s << "[<a href='/downchain?vh=" << vh
-					<< "&file=" << chain_file.first.name
+				s << "[<a href=\"javascript:var f=document.createElement('form');f.method='post';f.action='/downchain?vh=" << manage_url_component(vh)
+					<< "&file=" << manage_url_component(chain_file.first.name)
 					<< "&access_type=" << accessType
-					<< "&id=" << j << "&table_name=" << name
-					<< "'>down</a>]";
+					<< "&id=" << j << "&table_name=" << manage_url_component(name)
+					<< "';document.body.appendChild(f);f.submit();\">down</a>]";
 			}
 			s << "</td><td>" << id++;
 			if (!chain->name.empty()) {
@@ -259,10 +260,10 @@ void KTable::htmlTable(KWStream& s, const char* vh, u_short accessType) {
 		}
 	}
 	s << "</table>";
-	s << "[<a href='/addchain?vh=" << vh
-		<< "&file=" << last_file
+	s << "[<a href=\"javascript:var f=document.createElement('form');f.method='post';f.action='/addchain?vh=" << manage_url_component(vh)
+		<< "&file=" << manage_url_component(last_file)
 		<< "&access_type=" << accessType
-		<< "&add=1&id=-1&table_name=" << name << "'>" << LANG_INSERT
+		<< "&add=1&id=-1&table_name=" << name << "';document.body.appendChild(f);f.submit();\">" << LANG_INSERT
 		<< "</a>]<br><br>";
 }
 KTable::KTable(KAccess* access, const KString& name) : KJump(name) {

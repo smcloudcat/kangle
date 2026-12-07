@@ -49,6 +49,10 @@ bool WhmCommand::init(KString&whmFile)
 	return result;
 }
 int WhmCommand::call(const char *callName, const char *eventType, WhmContext *context) {
+	if (!context->trusted) {
+		context->setStatus("access denied");
+		return WHM_FORBIDEN;
+	}
 	int ret = WHM_OK;
 	KWStream *out = context->getOutputStream();
 	Token_t token = NULL;

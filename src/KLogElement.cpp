@@ -29,6 +29,9 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #endif
 #include "KLogElement.h"
 #include "kforwin32.h"
@@ -121,9 +124,10 @@ void klog_rotated_parts(const char* path, std::string& stem, std::string& ext) {
 	}
 }
 bool klog_is_rotated_name(const char* name, const std::string& stem, const std::string& ext) {
-	// rotateLog appends MMDD_HHMMSS (11 characters) to the stem.
+	// Accept legacy MMDD_HHMMSS names and collision suffixes (_1, _2, ...).
 	const size_t length = strlen(name);
-	if (stem.empty() || length != stem.size() + 11 + (ext.empty() ? 0 : ext.size() + 1)
+	const size_t suffix = ext.empty() ? 0 : ext.size() + 1;
+	if (stem.empty() || length < stem.size() + 11 + suffix
 		|| strncmp(name, stem.c_str(), stem.size()) != 0) {
 		return false;
 	}
@@ -133,7 +137,39 @@ bool klog_is_rotated_name(const char* name, const std::string& stem, const std::
 			return false;
 		}
 	}
-	return ext.empty() || (p[11] == '.' && strcmp(p + 12, ext.c_str()) == 0);
+	const char* end = name + length - suffix;
+	p += 11;
+	if (p != end) {
+		if (*p++ != '_' || p == end || *p == '0') {
+			return false;
+		}
+		while (p < end) {
+			if (!isdigit((unsigned char)*p++)) {
+				return false;
+			}
+		}
+	}
+	return ext.empty() || (*end == '.' && strcmp(end + 1, ext.c_str()) == 0);
+}
+// linkat never replaces an existing directory entry (including a dangling
+// symlink). Unlike access()+renameat(), this also excludes concurrent creators.
+// Keep both operations anchored to the same safely opened site directory.
+int klog_renameat_noreplace(int from_dir, const char* from, int to_dir, const char* to) {
+#if defined(__linux__) && defined(SYS_renameat2)
+	// RENAME_NOREPLACE is 1; use the syscall for older libc headers too.
+	if (syscall(SYS_renameat2, from_dir, from, to_dir, to, 1) == 0) {
+		return 0;
+	}
+	if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) {
+		return -1;
+	}
+#endif
+	if (linkat(from_dir, from, to_dir, to, 0) != 0) {
+		return -1;
+	}
+	// If removal fails, retain the archive rather than risk deleting an entry
+	// replaced by another actor. Report failure; never hand a partial move off.
+	return unlinkat(from_dir, from, 0);
 }
 static bool split_dir_base(const KString& path, std::string& dir, std::string& base) {
 	const char* str = path.c_str();
@@ -187,13 +223,33 @@ int KLogElement::rename_site_log(const char* to) {
 	if (dfd < 0) {
 		return -1;
 	}
-	int ret = renameat(dfd, base.c_str(), dfd, to_base + 1);
+	int ret = klog_renameat_noreplace(dfd, base.c_str(), dfd, to_base + 1);
 	int err = errno;
 	::close(dfd);
 	errno = err;
 	return ret;
 }
 #endif
+
+std::string klog_rotation_name(const char* path, const struct tm& tm, unsigned attempt) {
+	std::string stem(path), ext;
+	const size_t slash = stem.find_last_of("/\\");
+	const size_t dot = stem.find_last_of('.');
+	if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
+		ext = stem.substr(dot);
+		stem.erase(dot);
+	}
+	char stamp[64];
+	snprintf(stamp, sizeof(stamp), "%02d%02d_%02d%02d%02d",
+		tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+	stem += stamp;
+	if (attempt != 0) {
+		char suffix[32];
+		snprintf(suffix, sizeof(suffix), "_%u", attempt);
+		stem += suffix;
+	}
+	return stem + ext;
+}
 
 KLogElement::KLogElement() {
 	mkdir_flag = false;
@@ -329,37 +385,29 @@ void KLogElement::rotateLog() {
 		return;
 	}
 #endif
-	KStringBuf nf(256);
-	char* t = xstrdup(path.c_str());
-	if (t == NULL) {
-		return;
-	}
-	char* p = strrchr(t, '.');
-	if (p) {
-		*p = '\0';
-	}
-	time_t now_tm;
-	now_tm = time(NULL);
+	time_t now_tm = time(NULL);
 	localtime_r(&now_tm, &tm);
-	nf << t;
-	nf.add(tm.tm_mon + 1, "%02d");
-	nf.add(tm.tm_mday, "%02d");
-	nf << "_";
-	nf.add(tm.tm_hour, "%02d");
-	nf.add(tm.tm_min, "%02d");
-	nf.add(tm.tm_sec, "%02d");
-	if (p) {
-		nf << "." << (p + 1);
-	}
+	std::string nf;
 	close();
+	int ret = -1;
+	int err = 0;
+	// The filesystem, not a process-local sequence, arbitrates uniqueness.
+	// Bounded retries prevent a hostile/full directory from stalling logging.
+	for (unsigned attempt = 0; attempt < 10000; ++attempt) {
+		nf = klog_rotation_name(path.c_str(), tm, attempt);
 #ifndef _WIN32
-	int ret = (uid > 0 || gid > 0) ? rename_site_log(nf.c_str()) : rename(path.c_str(), nf.c_str());
+		ret = (uid > 0 || gid > 0) ? rename_site_log(nf.c_str())
+			: klog_renameat_noreplace(AT_FDCWD, path.c_str(), AT_FDCWD, nf.c_str());
 #else
-	int ret = rename(path.c_str(), nf.c_str());
+		// The Windows CRT rename fails with EEXIST rather than replacing to.
+		ret = rename(path.c_str(), nf.c_str());
 #endif
-	int err = GetLastError();
+		err = errno;
+		if (ret == 0 || err != EEXIST) {
+			break;
+		}
+	}
 	open();
-	xfree(t);
 	char tms[30];
 	CTIME_R(&now_tm, tms, sizeof(tms));
 	tms[19] = 0;

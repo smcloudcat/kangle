@@ -148,7 +148,12 @@ private:
 //system default access loger
 extern KLogElement accessLogger;
 extern KLogElement errorLogger;
+// Builds the legacy timestamp name, adding _N before the extension on collision.
+std::string klog_rotation_name(const char* path, const struct tm& tm, unsigned attempt);
 #ifndef _WIN32
+// Atomically refuses existing targets. Uses renameat2 when available, otherwise
+// linkat/unlinkat (an interrupted fallback may retain both names, never overwrite).
+int klog_renameat_noreplace(int from_dir, const char* from, int to_dir, const char* to);
 // Opens an absolute directory path one component at a time. A symbolic link
 // is followed only when root owns both the link and the directory holding
 // it, so a site cannot redirect root through links it planted. The last

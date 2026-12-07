@@ -21,6 +21,7 @@
  */
 #include <sstream>
 #include "KMultiAcserver.h"
+#include "KContentType.h"
 #include "global.h"
 #include "lang.h"
 #include "kmalloc.h"
@@ -567,8 +568,8 @@ void KMultiAcserver::getNodeInfo(KWStream& s) {
 void KMultiAcserver::getHtml(KWStream & s) {
 	lock.Lock();
 	s << "<tr><td rowspan='" << nodesCount << "'>";
-	s << "[<a href=\"javascript:if(confirm('really delete')){ window.location='/del_macserver?name="
-		<< name << "';}\">" << LANG_DELETE << "</a>]";
+	s << "[<a href=\"javascript:if(confirm('really delete')){ var f=document.createElement('form');f.method='post';f.action='/del_macserver?name="
+		<< manage_url_component(name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 	s << "[<a href='/extends?item=1&name=" << name << "'>";
 	s << LANG_EDIT << "</a>]";
 	s << "[<a href='/macserver_node_form?name=" << name << "&action=add'>"
@@ -599,8 +600,8 @@ void KMultiAcserver::getHtml(KWStream & s) {
 		if (i > 0) {
 			s << "<tr>";
 		}
-		s << "<td>[<a href=\"javascript:if(confirm('delete this node?')){ window.location='/macserver_node?name="
-			<< name << "&id=" << i << "&action=delete';}\">" << LANG_DELETE
+		s << "<td>[<a href=\"javascript:if(confirm('delete this node?')){ var f=document.createElement('form');f.method='post';f.action='/macserver_node?name="
+			<< manage_url_component(name) << "&id=" << i << "&action=delete';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE
 			<< "</a>]";
 		s << "[<a href='/macserver_node_form?name=" << name << "&id=" << i
 			<< "&action=edit'>" << LANG_EDIT << "</a>]"

@@ -260,8 +260,8 @@ void KVirtualHost::get_bind_html(const KString& url, KWStream& s) {
 	int j = 0;
 	for (auto it = binds.begin(); it != binds.end(); ++it, ++j) {
 		s << "<tr><td>";
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=bind_del&index=" << j;
-		s << "&" << url << "';}\">" << LANG_DELETE << "</a>]</td><td>";
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=bind_del&index=" << j;
+		s << "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]</td><td>";
 		s << (*it) << "</td></tr>";
 	}
 	s << "</table>";
@@ -276,8 +276,8 @@ void KVirtualHost::get_host_html(const KString& url, KWStream& s) {
 	int j = 0;
 	for (auto it = hosts.begin(); it != hosts.end(); ++it, ++j) {
 		s << "<tr><td>";
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=host_del&index=" << j;
-		s << "&" << url << "';}\">" << LANG_DELETE << "</a>]</td><td>";
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=host_del&index=" << j;
+		s << "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]</td><td>";
 		if ((*it)->wide) {
 			s << "*";
 			if (*(*it)->host) {

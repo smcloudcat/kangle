@@ -14,6 +14,7 @@
 #include "KHttpLib.h"
 #include "KFiberLocker.h"
 #include "KXmlException.h"
+#include "KBootstrapCredentials.h"
 #include <errno.h>
 #define ASSERT_CONFIG_IS_LOCKED() kassert(kfiber_mutex_get_worker(locker)>0)
 namespace kconfig {
@@ -131,6 +132,11 @@ namespace kconfig {
 			/* A vhost access file sits in the site's own directory. Never
 			 * write through whatever the site user left at the temp name. */
 			unlink(tmpfile.c_str());
+			// Default config contains administrator credentials. Pre-create with
+			// private permissions; opening an existing file preserves its ACL/mode.
+			if (f->is_default() && !kbootstrap::private_create(tmpfile.c_str(), "")) {
+				return false;
+			}
 			auto fp = kfiber_file_open(tmpfile.c_str(), fileWrite, KFILE_NOFOLLOW);
 			if (!fp) {
 				return false;
@@ -246,9 +252,17 @@ namespace kconfig {
 #else
 			KString config_dir = conf.path + "/etc";
 #endif
+			// Materialize new-install credentials before parsing/listening. Explicit
+			// existing passwords are preserved; never load the initialization marker.
+			if (!kbootstrap::prepare((config_dir + CONFIG_FILE).c_str(),
+				(config_dir + CONFIG_DEFAULT_FILE).c_str())) {
+				klog(KLOG_ERR, "administrator credential initialization failed; check private etc/config.xml permissions and template; refusing startup\n");
+				exit(EXIT_FAILURE);
+			}
 			KFileName file;
 			if (!file.setName(config_dir.c_str(), CONFIG_FILE, FOLLOW_LINK_ALL)) {
-				file.setName(config_dir.c_str(), CONFIG_DEFAULT_FILE, FOLLOW_LINK_ALL);
+				klog(KLOG_ERR, "initialized configuration unavailable; refusing startup\n");
+				exit(EXIT_FAILURE);
 			}
 			KStringBuf default_name;
 			default_name << default_file_name;

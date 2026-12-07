@@ -219,7 +219,7 @@ bool kgl_connection_iterator2(void* arg, KSink* rq) {
 KString endTag() {
 	KStringBuf s;
 	if (kconfig::need_reboot()) {
-		s << "<font color='red'>" << klang["need_reboot"] << "</font> <a href=\"javascript:if(confirm('really reboot')){ window.parent.location='/reboot';}\">" << klang["reboot"] << "</a>";
+		s << "<font color='red'>" << klang["need_reboot"] << "</font> <a href=\"javascript:if(confirm('really reboot')){ var f=document.createElement('form');f.method='post';f.action='/reboot';f.target='_top';document.body.appendChild(f);f.submit();}\">" << klang["reboot"] << "</a>";
 	}
 	s << "<hr>";
 	if (*conf.server_software) {
@@ -282,8 +282,17 @@ bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 	}
 	return true;
 }
+static bool manage_command_requires_post(const KString& cmd) {
+	// Only these diagnostic commands are read-only; unknown/debug commands
+	// default to POST so new commands do not accidentally expose a write GET.
+	return cmd != "cache" && cmd != "dci" && cmd != "dump_refs_obj";
+}
 bool KHttpManage::runCommand() {
 	auto cmd = getUrlValue("cmd");
+	if (manage_command_requires_post(cmd) && rq->sink->data.meth != METH_POST) {
+		out->f->error(out->ctx, 405, _KS("POST required for this management command"));
+		return false;
+	}
 
 	if (cmd == "flush_log") {
 #if 0
@@ -510,8 +519,8 @@ bool KHttpManage::config() {
 			for (auto&& lh : (*it).second) {
 				if (lh) {
 					s << "<tr><td>";
-					s << "[<a href=\"javascript:if(confirm('really delete')){ window.location='/deletelisten?file=" << (*it).first << "&id=";
-					s << index << "';}\">" << LANG_DELETE << "</a>][<a href='/newlistenform?action=edit&file=" << (*it).first << "&id=" << index << "'>" << LANG_EDIT << "</a>]</td>";
+					s << "[<a href=\"javascript:if(confirm('really delete')){ var f=document.createElement('form');f.method='post';f.action='/deletelisten?file=" << manage_url_component((*it).first) << "&id=";
+					s << index << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>][<a href='/newlistenform?action=edit&file=" << (*it).first << "&id=" << index << "'>" << LANG_EDIT << "</a>]</td>";
 					s << "<td>" << lh->ip << "</td>";
 					s << "<td>" << lh->port << "</td>";
 					s << "<td>" << getWorkModelName(lh->model) << "</td>";
@@ -555,7 +564,7 @@ bool KHttpManage::config() {
 		s << "" << LANG_TOTAL_MEM_CACHE << ":<input type=text name=memory size=8 value='" << get_size(conf.mem_cache) << "'><br>";
 #ifdef ENABLE_DISK_CACHE
 		s << LANG_TOTAL_DISK_CACHE << ":<input type=text name=disk size=8 value='" << get_size(conf.disk_cache) << (conf.disk_cache_is_radio ? "%" : "") << "'><br>";
-		s << klang["disk_cache_dir"] << ":<input type=text name=disk_dir value='" << conf.disk_cache_dir2 << "'>[<a href='/format_disk_cache_dir.km'>" << klang["format_disk_cache"] << "</a>]<br>";
+		s << klang["disk_cache_dir"] << ":<input type=text name=disk_dir value='" << conf.disk_cache_dir2 << "'>[<a href='#' onclick=\"var f=document.createElement('form');f.method='post';f.action='/format_disk_cache_dir.km';document.body.appendChild(f);f.submit();return false;\">" << klang["format_disk_cache"] << "</a>]<br>";
 		s << klang["disk_work_time"] << ":<input type=text name=disk_work_time value='" << conf.disk_work_time << "'><br>";
 #endif
 		s << LANG_MAX_CACHE_SIZE << ":<input type=text name=max_cache_size size=6 value='" << get_size(conf.max_cache_size) << "'><br>";
@@ -990,7 +999,9 @@ bool KHttpManage::reboot() {
 	KStringBuf s;
 	s
 		<< "<html><head><meta http-equiv=\"Refresh\" content=\"3;url=/\"></head><body>";
-	s << "<img border='0' width='0' height='0' src='/reboot_submit?s=" << kgl_current_sec << "&r=" << rand() << "'/>";
+	s << "<iframe name='reboot_target' style='display:none'></iframe>"
+		"<form id='reboot_submit' method='post' action='/reboot_submit' target='reboot_target'></form>"
+		"<script>document.getElementById('reboot_submit').submit();</script>";
 	s << "<h2><center>" << klang["rebooting"] << "</center></h2>";
 	s << endTag();
 	s << "</body></html>";
@@ -1039,7 +1050,7 @@ bool KHttpManage::sendLeftMenu() {
 	s << "<tr><td height=30><a href=/connect_per_ip target=mainFrame>" << LANG_CONNECT_PER_IP << "</a></td></tr>";
 	s << "<tr><td height=30><a href=/connection target=mainFrame>" << LANG_CONNECTION << "</a></td></tr>";
 	s << "<tr><td height=30><a href='/config' target=mainFrame>" << LANG_CONFIG << "</a></td></tr>";
-	s << "<tr><td height=30><a href=\"javascript:if(confirm('really reboot')){ window.parent.location='/reboot';}\">" << klang["reboot"] << "</a></td></tr>";
+	s << "<tr><td height=30><a href=\"javascript:if(confirm('really reboot')){ var f=document.createElement('form');f.method='post';f.action='/reboot';f.target='_top';document.body.appendChild(f);f.submit();}\">" << klang["reboot"] << "</a></td></tr>";
 	s << "</table></body></html>";
 	return sendHttp(s.str().c_str());
 }
@@ -1124,17 +1135,17 @@ bool KHttpManage::sendMainFrame(const KString& notice) {
 	s << "</table>";
 	s << "<div id='version_note'></div>";
 	s << "<h3>" << LANG_OBJ_CACHE_INFO << "</h3>";
-	s << "[<a href='#' onClick=\"if(confirm('sure?')){ window.location='/clean_all_cache'}\">" << klang["clean_all_cache"] << "</a>]";
+	s << "[<a href='#' onClick=\"if(confirm('sure?')){ var f=document.createElement('form');f.method='post';f.action='/clean_all_cache';document.body.appendChild(f);f.submit();}\">" << klang["clean_all_cache"] << "</a>]";
 #ifdef ENABLE_DISK_CACHE
 	if (index_progress) {
 		s << "[scaning...(" << get_index_scan_progress() << "%)]";
 	} else if (index_scan_state.need_index_progress) {
 		s << "[paused(" << get_index_scan_progress() << "%)]";
 	} else {
-		s << "[<a href='#' onClick=\"if(confirm('sure?')){ window.location='/scan_disk_cache.km'}\">" << klang["scan_disk_cache"] << "</a>]";
+		s << "[<a href='#' onClick=\"if(confirm('sure?')){ var f=document.createElement('form');f.method='post';f.action='/scan_disk_cache.km';document.body.appendChild(f);f.submit();}\">" << klang["scan_disk_cache"] << "</a>]";
 	}
 #ifndef NDEBUG
-	s << "[<a href='/flush_disk_cache.km'>flush</a>]";
+	s << "[<a href='#' onclick=\"var f=document.createElement('form');f.method='post';f.action='/flush_disk_cache.km';document.body.appendChild(f);f.submit();return false;\">flush</a>]";
 #endif
 #endif
 	s << "<table><tr><td>";
@@ -1212,7 +1223,7 @@ bool KHttpManage::sendMainFrame(const KString& notice) {
 
 	s << "</td><td valign=top align=right>";
 	s << "<form action='/changelang' method='post' target=_top><div align=right>";
-	s << "[<a href=\"javascript:if(confirm('really reload')){ window.location='/reload_config';}\">" << klang["reload_config"] << "</a>] ";
+	s << "[<a href=\"javascript:if(confirm('really reload')){ var f=document.createElement('form');f.method='post';f.action='/reload_config';document.body.appendChild(f);f.submit();}\">" << klang["reload_config"] << "</a>] ";
 	//s << "[<a href=\"javascript:if(confirm('really reload')){ window.location='/reload_vh';}\">" << klang["reload_vh"] << "</a>] ";
 	s << klang["lang"] << ":<select name='lang'>";
 	std::vector<KString> langNames;
@@ -1254,8 +1265,19 @@ bool KHttpManage::sendRedirect(const char* newUrl) {
 }
 bool matchManageIP(const char* ip, std::vector<KString>& ips, KString& matched_ip) {
 	for (size_t i = 0; i < ips.size(); i++) {
+		if (ips[i].empty()) continue;
 		if (ips[i][0] == '~') {
-			if (strcasecmp(ips[i].c_str() + 1, ip) == 0) {
+			// Explicit passwordless configuration is supported only for exact
+			// canonical loopback addresses, never prefixes, LAN IPs or wildcards.
+			const char* trusted = ips[i].c_str() + 1;
+			if (strcmp(trusted, "127.0.0.1") != 0 && strcmp(trusted, "::1") != 0) {
+				if (strcasecmp(trusted, ip) == 0) {
+					klog(KLOG_WARNING, "[ADMIN_UNSAFE_PASSWORDLESS] non-loopback ~IP refused\n");
+					return false;
+				}
+				continue;
+			}
+			if (strcmp(trusted, ip) == 0) {
 				matched_ip = ips[i];
 				return true;
 			}
@@ -1955,13 +1977,16 @@ KGL_RESULT KHttpManage::Open(KHttpRequest* rq, kgl_input_stream* in, kgl_output_
 	return handle_request(handler, this, rq, in, out);
 }
 bool KHttpManage::start(bool& hit) {
-	parseUrl(rq->sink->data.url->param);
 	parsePostData();
+	// KUrlValue::put uses emplace (first value wins). Parse the POST body
+	// first so a query string cannot override submitted credentials/actions.
+	// Keep query-only routing fields for existing POST form action URLs.
+	if (postData && rq->sink->data.meth == METH_POST) {
+		urlValue.parse(postData);
+	}
+	parseUrl(rq->sink->data.url->param);
 	if (strcmp(rq->sink->data.url->path, "/command") == 0) {
 		return runCommand();
-	}
-	if (postData) {
-		urlValue.parse(postData);
 	}
 	if (strcmp(rq->sink->data.url->path, "/test") == 0) {
 		sendTest();

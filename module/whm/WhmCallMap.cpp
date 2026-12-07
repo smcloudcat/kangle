@@ -9,6 +9,7 @@
 #include "WhmCallMap.h"
 #include "kmalloc.h"
 #include "WhmPackageManage.h"
+#include "http.h"
 
 using namespace std;
 WhmCallMap::WhmCallMap(WhmExtend *callable, const KString &callName) {
@@ -82,8 +83,21 @@ WhmExtendCall *WhmCallMap::makeEvent(KXmlAttribute&attribute)
 }
 
 int WhmExtendCall::whmCall(const char* eventType, WhmContext* context) {
+	// parse_call can return a direct member pointer, bypassing call().
+	// Enforce the boundary here for primary calls and before/after events.
+	if (!context->trusted &&
+		(strcmp(extend->getType(), "core") == 0 || strcmp(extend->getType(), "dso") == 0 ||
+		strcmp(extend->getType(), "command") == 0 || strcmp(extend->getType(), "shell") == 0)) {
+		context->setStatus("access denied");
+		return WHM_FORBIDEN;
+	}
 	if (!call_ptr) {
 		call_ptr = extend->parse_call(callName);
+	}
+	if (extend->requiresPost(call_ptr, context) &&
+		context->getProvider()->getMethod() != METH_POST) {
+		context->setStatus("POST required");
+		return WHM_FORBIDEN;
 	}
 	int ret;
 	if (call_ptr) {
@@ -132,7 +146,7 @@ int WhmExtendCall::whmCall(const char* eventType, WhmContext* context) {
 			*p2 = '\0';
 			s.str("");
 			s << path.get() << PATH_SPLIT_CHAR << hot;
-			WhmPackage* package = packageManage.load(s.str().c_str());
+			WhmPackage* package = packageManage.load(s.str().c_str(), context->trusted);
 			if (package == NULL) {
 				ret = WHM_PACKAGE_ERROR;
 				break;

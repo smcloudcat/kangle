@@ -9,6 +9,7 @@ KCache::KCache()
 	mem_count = 0;
 	disk_count = 0;
 	clean_blocked = false;
+	move_in_progress = false;
 	disk_shutdown = true;
 }
 void KCache::init(bool firstTime)

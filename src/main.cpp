@@ -260,7 +260,7 @@ int shutdown_fiber(void* arg, int got) {
 	conf.default_cache = 0;
 #ifdef ENABLE_DISK_CACHE
 	if (conf.disk_cache > 0) {
-		saveCacheIndex();
+		saveCacheIndex(true); // terminal close, not a proven clean shutdown
 		if (dci) {
 			delete dci;
 			dci = nullptr;

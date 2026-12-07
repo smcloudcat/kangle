@@ -27,6 +27,35 @@
 #include "utils.h"
 #include "KHttpObject.h"
 #include "lang.h"
+// Management URL components also appear inside HTML attributes and JS strings.
+// Encode every byte except RFC 3986 unreserved characters (including apostrophes).
+inline KString manage_url_component(const KString& value) {
+	static const char hex[] = "0123456789ABCDEF";
+	KString result;
+	for (unsigned char c : value) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+			result += c;
+		} else {
+			result += '%'; result += hex[c >> 4]; result += hex[c & 15];
+		}
+	}
+	return result;
+}
+// Escape JS single-quoted content for both script text and double-quoted hrefs.
+inline KString manage_js_string(const KString& value) {
+	static const char hex[] = "0123456789ABCDEF";
+	KString result;
+	for (unsigned char c : value) {
+		if (c < 32 || c == 127 || c == '\'' || c == '"' || c == '\\' ||
+			c == '<' || c == '>' || c == '&') {
+			result += "\\x"; result += hex[c >> 4]; result += hex[c & 15];
+		} else {
+			result += c;
+		}
+	}
+	return result;
+}
 enum kgl_compress_type
 {
 	kgl_compress_unknow=0,
@@ -75,8 +104,8 @@ struct mime_type
 	void buildHtml(const char *ext, const KString&url,KWStream &s)
 	{
 		s << "<tr><td>";
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=mimetypedelete&ext=";
-		s << ext << "&" << url << "';}\">" << LANG_DELETE	<< "</a>]</td>";
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=mimetypedelete&ext=";
+		s << manage_url_component(ext) << "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE	<< "</a>]</td>";
 		s << "<td>" << ext << "</td>";
 		s << "<td>" << type << "</td>";
 		s << "<td>";

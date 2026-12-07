@@ -242,6 +242,54 @@ public:
 		}
 		return nullptr;
 	}
+	bool requiresPost(whm_call_ptr target, WhmContext* context) override {
+		// Compare resolved member pointers, never the user-visible package alias.
+		if (target == (whm_call_ptr)&WhmCore::call_black_list) {
+			return context->getUrlValue()->get("a") == "clear";
+		}
+		if (target == (whm_call_ptr)&WhmCore::call_get_load ||
+			target == (whm_call_ptr)&WhmCore::call_stat_vh) {
+			return context->getUrlValue()->get("reset") == "1";
+		}
+		// Only these audited, side-effect-free targets may execute via GET.
+		// A newly resolved member defaults to POST until explicitly reviewed.
+		return !(target == (whm_call_ptr)&WhmCore::call_info ||
+			target == (whm_call_ptr)&WhmCore::call_cache_info ||
+			target == (whm_call_ptr)&WhmCore::call_get_chain ||
+			target == (whm_call_ptr)&WhmCore::call_list_chain ||
+			target == (whm_call_ptr)&WhmCore::call_list_table ||
+			target == (whm_call_ptr)&WhmCore::call_get_vh ||
+			target == (whm_call_ptr)&WhmCore::call_list_vh ||
+			target == (whm_call_ptr)&WhmCore::call_info_vh ||
+			target == (whm_call_ptr)&WhmCore::call_info_domain ||
+			target == (whm_call_ptr)&WhmCore::call_list_index ||
+			target == (whm_call_ptr)&WhmCore::call_check_ssl ||
+			target == (whm_call_ptr)&WhmCore::call_dump_flow ||
+			target == (whm_call_ptr)&WhmCore::call_dump_load ||
+			target == (whm_call_ptr)&WhmCore::call_get_connection ||
+			target == (whm_call_ptr)&WhmCore::call_connection ||
+			target == (whm_call_ptr)&WhmCore::call_get_config_listen ||
+			target == (whm_call_ptr)&WhmCore::call_get_listen ||
+			target == (whm_call_ptr)&WhmCore::call_check_vh_db ||
+			target == (whm_call_ptr)&WhmCore::call_list_listen ||
+			target == (whm_call_ptr)&WhmCore::call_list_vh_template ||
+			target == (whm_call_ptr)&WhmCore::call_query_domain ||
+			target == (whm_call_ptr)&WhmCore::call_runtime_model ||
+			target == (whm_call_ptr)&WhmCore::call_server_info ||
+			target == (whm_call_ptr)&WhmCore::call_list_available_named_module ||
+			target == (whm_call_ptr)&WhmCore::call_list_named_module ||
+			target == (whm_call_ptr)&WhmCore::call_get_module ||
+			target == (whm_call_ptr)&WhmCore::call_get_named_module ||
+			target == (whm_call_ptr)&WhmCore::call_list_module ||
+			target == (whm_call_ptr)&WhmCore::call_list_sserver ||
+			target == (whm_call_ptr)&WhmCore::call_list_mserver ||
+			target == (whm_call_ptr)&WhmCore::call_list_api ||
+			target == (whm_call_ptr)&WhmCore::call_list_cmd ||
+			target == (whm_call_ptr)&WhmCore::call_list_dso ||
+			target == (whm_call_ptr)&WhmCore::call_list_process ||
+			target == (whm_call_ptr)&WhmCore::call_list_connect_per_ip ||
+			target == (whm_call_ptr)&WhmCore::call_config);
+	}
 protected:
 	int call_info(const char* call_name, const char* event_type, WhmContext* ctx);
 	/* table */

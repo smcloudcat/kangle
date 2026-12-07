@@ -33,6 +33,8 @@ struct kgl_pop_header {
 	int keep_alive_time_out;
 	unsigned field_count;
 	int64_t response_length;
+	// Original framing length, independent of downstream filters/left_read.
+	int64_t response_remaining;
 };
 /**
 * 异步调用扩展，所以支持异步调用的扩展从该类继承

@@ -42,7 +42,9 @@
 //#define CACHE_DIR_MASK2    0x1
 
 
-bool saveCacheIndex();
+// Online flush by default; terminal close retains the dirty marker.
+// Neither operation is a disk-writer/scanner drain barrier.
+bool saveCacheIndex(bool close_index = false);
 void init_cache();
 void release_obj(KHttpObject *obj);
 void dead_all_obj();

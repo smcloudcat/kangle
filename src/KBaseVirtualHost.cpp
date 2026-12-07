@@ -221,8 +221,8 @@ void KBaseVirtualHost::getIndexHtml(const KString& url, KWStream& s) {
 	int j = 0;
 	for (auto it = indexFiles.begin(); it != indexFiles.end(); ++it, ++j) {
 		s << "<tr><td>";
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=indexdelete&index=" << j;
-		s << "&" << url << "';}\">" << LANG_DELETE << "</a>]";
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=indexdelete&index=" << j;
+		s << "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 		s << "</td>";
 		s << "<td>" << j << "</td>";
 		s << "<td>" << (*it) << "</td>";
@@ -241,8 +241,8 @@ void KBaseVirtualHost::getErrorPageHtml(const KString& url, KWStream& s) {
 	for (auto it = errorPages.begin(); it != errorPages.end(); it++) {
 		s << "<tr><td>";
 
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=errorpagedelete&code=";
-		s << (*it).first << "&" << url << "';}\">" << LANG_DELETE << "</a>]";
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=errorpagedelete&code=";
+		s << (*it).first << "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 
 		s << "</td>";
 		s << "<td>" << (*it).first << "</td>";
@@ -289,8 +289,8 @@ void KBaseVirtualHost::getAliasHtml(const KString& url, KWStream& s) {
 	for (auto it = aliass.begin(); it != aliass.end(); it++) {
 		s << "<tr><td>";
 
-		s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=aliasdelete&index=" << index
-			<< "&" << url << "';}\">" << LANG_DELETE
+		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=aliasdelete&index=" << index
+			<< "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE
 			<< "</a>]";
 
 		s << "</td>";
@@ -316,12 +316,12 @@ void KBaseVirtualHost::getAliasHtml(const KString& url, KWStream& s) {
 }
 void KBaseVirtualHost::getRedirectItemHtml(const KString& url, const KString& value, int index, bool file_ext, KBaseRedirect* brd, KWStream& s) {
 	s << "<tr><td>";
-	s << "[<a href=\"javascript:if(confirm('really delete?')){ window.location='/vhbase?action=redirectdelete&type=";
+	s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?action=redirectdelete&type=";
 	s << (file_ext ? "file_ext" : "path");
 	s << "&index=" << index;
 	s << "&value=";
 	s << url_encode(url_encode(value.c_str()).c_str());
-	s << "&" << url << "';}\">" << LANG_DELETE << "</a>]";
+	s << "&" << manage_js_string(url) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 	s << "</td>";
 	s << "<td>" << (file_ext ? klang["file_ext"] : klang["path"]) << "</td>";
 	s << "<td>" << value << "</td>";

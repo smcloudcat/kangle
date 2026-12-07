@@ -359,7 +359,7 @@ void KVirtualHostManage::getMenuHtml(KWStream& s, KVirtualHost* v, KStringBuf& u
 	KBaseVirtualHost* vh = &vhs;
 	if (v) {
 		vh = v;
-		url << "name=" << v->name << "&";
+		url << "name=" << manage_url_component(v->name) << "&";
 	}
 	s << "<html><head>"
 		<< "<LINK href=/main.css type='text/css' rel=stylesheet></head>";
@@ -817,8 +817,8 @@ void KVirtualHostManage::getVhIndex(KWStream& s, KVirtualHost* vh, int id) {
 	s << "<tr id='tr" << id << "' style='background-color: #ffffff' onmouseover=\"setbgcolor('tr";
 	s << id << "','#bbbbbb')\" onmouseout=\"setbgcolor('tr" << id << "','#ffffff')\">";
 	s << "<td>";
-	s << "[<a href=\"javascript:if(confirm('really delete')){ window.location='/vhbase?";
-	s << "name=" << vh->name << "&action=vh_delete';}\">" << LANG_DELETE << "</a>]";
+	s << "[<a href=\"javascript:if(confirm('really delete')){ var f=document.createElement('form');f.method='post';f.action='/vhbase?";
+	s << "name=" << manage_url_component(vh->name) << "&action=vh_delete';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
 	s << "</td><td ";
 	if (vh->closed) {
 		s << "bgcolor='#bbbbbb'";

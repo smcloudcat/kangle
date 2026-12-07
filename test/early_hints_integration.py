@@ -97,7 +97,14 @@ class HttpOrigin(socketserver.StreamRequestHandler):
                 packet += ('HTTP/1.1 200 OK\r\nCache-Control: %s\r\nContent-Length: %d\r\nX-Origin: final\r\n\r\n' % (control, len(payload))).encode()
                 if method != 'HEAD':
                     packet += payload
-            self.request.sendall(packet)
+            if path == '/fragmented':
+                # Split status lines, header terminators, and the final body;
+                # the default path already coalesces multiple hints + final.
+                for start in range(0, len(packet), 7):
+                    self.request.sendall(packet[start:start + 7])
+                    time.sleep(.001)
+            else:
+                self.request.sendall(packet)
 
 
 class H2Origin(socketserver.BaseRequestHandler):
@@ -337,7 +344,7 @@ def run(binary):
                     cn.close()
 
                 cn = client(kind, tls=True)
-                for path, expected in [('/rule-on', 2), ('/empty', 1), ('/none', 0), ('/pending', 2), ('/oversize', 0), ('/many/8', 8), ('/rule-off', 0), ('/rule-h2', 2 if kind == 'h2' else 0), ('/trailers', 2)]:
+                for path, expected in [('/rule-on', 2), ('/fragmented', 2), ('/empty', 1), ('/none', 0), ('/pending', 2), ('/oversize', 0), ('/many/8', 8), ('/rule-off', 0), ('/rule-h2', 2 if kind == 'h2' else 0), ('/trailers', 2)]:
                     host = origin+'.off.test' if path == '/rule-on' else origin+'.on.test'
                     sid = cn.request(host, path, extra='TE: trailers\r\n') if kind == 'h1' else cn.request(host, path)
                     if kind == 'h1':

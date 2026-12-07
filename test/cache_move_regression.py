@@ -1,0 +1,207 @@
+"""Compile the production move/guard/result code against dependency-free test doubles.
+
+This does not replace a full kangle build with kasync/khttpd initialized.
+Run: python test/cache_move_regression.py
+"""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+header = (ROOT / "include/KCache.h").read_text(encoding="utf-8")
+source = (ROOT / "src/KObjectList.cpp").read_text(encoding="utf-8")
+
+def function(name):
+    start = source.index(name)
+    brace = source.index("{", start)
+    depth = 1
+    end = brace + 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    return source[start:end]
+
+guard = header[header.index("\tclass MoveGuard"):header.index("\tvoid lock()", header.index("\tclass MoveGuard"))]
+assert "move_in_progress = false" in (ROOT / "src/KCache.cpp").read_text()
+assert "KCache::MoveGuard move_guard(cache)" in function("void KObjectList::swap_all_obj()")
+code = r'''
+#include <cassert>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <iostream>
+#if defined(_WIN32) && !defined(_GLIBCXX_HAS_GTHREADS)
+// MinGW's win32-thread build has no std::thread/mutex implementation.
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#include <windows.h>
+#include <functional>
+namespace std {
+class mutex {
+public:
+    CRITICAL_SECTION cs;
+    mutex(){InitializeCriticalSection(&cs);}
+    ~mutex(){DeleteCriticalSection(&cs);}
+    void lock(){EnterCriticalSection(&cs);}
+    void unlock(){LeaveCriticalSection(&cs);}
+};
+class condition_variable {
+    CONDITION_VARIABLE cv = CONDITION_VARIABLE_INIT;
+public:
+    void notify_all(){WakeAllConditionVariable(&cv);}
+    template<class P> void wait(unique_lock<mutex> &l, P p){
+        while(!p()) SleepConditionVariableCS(&cv, &l.mutex()->cs, INFINITE);
+    }
+};
+class thread {
+    HANDLE h;
+    static DWORD WINAPI run(void *p){
+        auto f = static_cast<function<void()> *>(p); (*f)(); delete f; return 0;
+    }
+public:
+    template<class F> explicit thread(F f){h=CreateThread(nullptr,0,run,new function<void()>(f),0,nullptr); assert(h);}
+    void join(){assert(WaitForSingleObject(h,20000)==WAIT_OBJECT_0); CloseHandle(h);}
+};
+}
+#endif
+#define ENABLE_DISK_CACHE
+#define GC_SLEEP_MSEC 1000
+#define MAX_CLEAN_DEAD_COUNT 1024
+#define CLEAN_CACHE 0
+#define DROP_DEAD 1
+#define MEMORY_OBJECT 0
+#define LIST_IN_MEM 0
+#define LIST_IN_DISK 1
+#define FLAG_DEAD 1
+#define FLAG_NO_DISK_CACHE 2
+#define FLAG_IN_DISK 4
+#define FLAG_IN_MEM 8
+#define KBIT_TEST(x,b) ((x)&(b))
+#define KBIT_SET(x,b) ((x)|=(b))
+#define KBIT_CLR(x,b) ((x)&=~(b))
+using INT64 = long long;
+int64_t kgl_current_msec = 0;
+struct KMutex { std::mutex m; void Lock(){m.lock();} void Unlock(){m.unlock();} };
+struct KBufferFile {};
+struct Data { struct { int type = MEMORY_OBJECT; } i; };
+std::mutex io_mutex;
+std::condition_variable io_cv;
+bool io_entered = false, io_resume = false, pause_io = false, io_result = true;
+std::atomic<int> io_calls(0), releases(0), removals(0);
+struct KHttpObject {
+    struct { int flags = FLAG_IN_MEM; INT64 head_size = 1, content_length = 1; } index;
+    KHttpObject *lnext = nullptr;
+    Data *data = new Data;
+    std::atomic<int> refs{1};
+    int list_state = LIST_IN_MEM, h = 0;
+    KMutex object_lock;
+    ~KHttpObject(){delete data;}
+    int getRefs(){return refs.load();}
+    KMutex *getLock(){return &object_lock;}
+    void release(){assert(refs.fetch_sub(1) > 0); ++releases;}
+    bool swapout(KBufferFile *, bool) {
+        ++io_calls;
+        std::unique_lock<std::mutex> l(io_mutex);
+        io_entered = true; io_cv.notify_all();
+        if (pause_io) io_cv.wait(l, []{return io_resume;});
+        assert(refs > 0); assert(data);
+        return io_result;
+    }
+};
+struct KTempHttpObject { KHttpObject *obj; bool is_dead; INT64 decSize; KTempHttpObject *next; };
+struct KObjectList {
+    int list_state = 0, cache_model = DROP_DEAD;
+    KHttpObject *l_head = nullptr;
+    void remove(KHttpObject *o){assert(o==l_head); l_head=o->lnext; ++removals;}
+    void add(KHttpObject *o){o->list_state=list_state; o->lnext=l_head; l_head=o;}
+    int move(KBufferFile *, int64_t, INT64, bool);
+    void swapout(KTempHttpObject *, KBufferFile *, int);
+    void swapout_result(KTempHttpObject *, int, bool);
+};
+struct Hash {
+    KMutex lock;
+    bool remove(KHttpObject *){return true;}
+    void DecMemObjectSize(KHttpObject *){}
+};
+struct KCache {
+    bool move_in_progress = false, clean_blocked = false;
+    int count = 1;
+    KMutex cacheLock;
+    KObjectList objList[2];
+    Hash objHash[1];
+    void lock(){cacheLock.Lock();}
+    void unlock(){cacheLock.Unlock();}
+    bool is_disk_shutdown(){return false;}
+'''
+code += guard + "\n} cache;\n"
+for name in ("int KObjectList::move(", "void KObjectList::swapout(", "void KObjectList::swapout_result("):
+    code += function(name) + "\n"
+code += r'''
+void reset(KHttpObject &o) {
+    cache.objList[0].l_head = &o;
+    cache.objList[0].list_state = LIST_IN_MEM;
+    cache.objList[1].l_head = nullptr;
+    cache.objList[1].list_state = LIST_IN_DISK;
+    cache.count = 1;
+    io_calls = releases = removals = 0;
+    io_entered = io_resume = pause_io = false;
+    io_result = true;
+}
+int main(){
+    KBufferFile bf;
+    // Hold the actual production move in I/O. Both same-list and cross-list
+    // reentry must return immediately, without taking/deleting this batch.
+    {
+        KHttpObject o; reset(o); pause_io = true;
+        std::thread active([&]{assert(cache.objList[0].move(&bf,0,1,true)==1);});
+        {std::unique_lock<std::mutex> l(io_mutex); io_cv.wait(l,[]{return io_entered;});}
+        assert(cache.objList[0].move(&bf,0,1,true)==0);
+        assert(cache.objList[1].move(&bf,0,1,false)==0);
+        assert(releases==0 && removals==0 && io_calls==1);
+        // Simulate purge/regex-clean while I/O is suspended: only mark dead.
+        {std::lock_guard<std::mutex> l(cache.cacheLock.m); o.index.flags |= FLAG_DEAD;}
+        {std::lock_guard<std::mutex> l(io_mutex); io_resume=true; io_cv.notify_all();}
+        active.join();
+        assert(!cache.move_in_progress && io_calls==1 && removals==1);
+        assert(o.list_state==LIST_IN_DISK && !o.data && releases==0);
+        io_result=false;
+        assert(cache.objList[1].move(&bf,0,1,false)==1);
+        assert(releases==1 && cache.count==0 && !cache.move_in_progress);
+    }
+    // A reader appearing during I/O must preserve data/list membership.
+    {
+        KHttpObject o; reset(o); pause_io=true;
+        std::thread active([&]{cache.objList[0].move(&bf,0,1,true);});
+        {std::unique_lock<std::mutex> l(io_mutex); io_cv.wait(l,[]{return io_entered;}); o.refs=2; io_resume=true; io_cv.notify_all();}
+        active.join();
+        assert(o.data && removals==0 && releases==0 && !cache.move_in_progress);
+    }
+    // Failed disk write takes the original unreferenced eviction path.
+    {
+        KHttpObject o; reset(o); io_result=false;
+        assert(cache.objList[0].move(&bf,0,1,true)==1);
+        assert(releases==1 && removals==1 && cache.count==0 && !cache.move_in_progress);
+    }
+    // Early return and reentrant admission must not clear someone else's gate.
+    {
+        KHttpObject o; reset(o); cache.objList[0].cache_model=CLEAN_CACHE;
+        assert(cache.objList[0].move(&bf,0,0,true)==0);
+        assert(!cache.move_in_progress);
+        {KCache::MoveGuard outer(cache); assert(outer.entered());
+         {KCache::MoveGuard inner(cache); assert(!inner.entered());}
+         assert(cache.move_in_progress);}
+        assert(!cache.move_in_progress);
+    }
+    std::cout << "cache move concurrency/result regression passed\n";
+}
+'''
+with tempfile.TemporaryDirectory(prefix="kangle-cache-move-") as tmp:
+    cpp = Path(tmp) / "cache_move.cpp"
+    exe = Path(tmp) / ("cache_move.exe" if os.name == "nt" else "cache_move")
+    cpp.write_text(code, encoding="utf-8")
+    subprocess.run(["g++", "-std=c++11", "-D_WIN32_WINNT=0x0600", "-Wall", "-Wextra", "-pthread", str(cpp), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, timeout=20)

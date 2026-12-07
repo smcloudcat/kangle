@@ -22,6 +22,14 @@ function submitConfig() {
         flushConfig();
     });
 }
+function formatDiskCache() {
+    if (!window.confirm('确定格式化磁盘缓存目录？')) return;
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = '/format_disk_cache_dir.km';
+    document.body.appendChild(form);
+    form.submit();
+}
 function flushConfig() {
     whm_get('config', { item: 1 }).then((json) => {
         configItem.value = json.result;
@@ -41,7 +49,7 @@ onMounted(() => {
             <div>
             内存缓存:<input type="text" name="memory" size="8" :value="configItem.memory"></div>
             <div>磁盘缓存:<input type="text" name="disk" size="8" :value="configItem.disk"></div>
-            <div>磁盘缓存目录:<input type="text" name="disk_dir" :value="configItem.disk_dir">[<a href="/format_disk_cache_dir.km">格式化磁盘缓存目录</a>]</div>
+            <div>磁盘缓存目录:<input type="text" name="disk_dir" :value="configItem.disk_dir">[<button type="button" @click="formatDiskCache">格式化磁盘缓存目录</button>]</div>
             <div>磁盘扫描时间:<input type="text" name="disk_work_time" :value="configItem.disk_work_time"></div>
             <div>最大缓存网页(普通):<input type="text" name="max_cache_size" size="6" :value="configItem.max_cache_size"></div>
             <div>最大缓存网页(智能):<input type="text" name="max_bigobj_size" size="6" :value="configItem.max_bigobj_size"></div>

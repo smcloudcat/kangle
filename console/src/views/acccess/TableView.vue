@@ -35,7 +35,7 @@ function delChain(chain: Chain) {
     fetch(get_whm_url('del_chain') + '&table=' + props.name +
         '&file=' + chain.k.file +
         '&index=' + chain.k.index +
-        '&id=' + chain.k.id)
+        '&id=' + chain.k.id, { method: 'POST' })
         .then((res) => res.json())
         .then((json) => {
             flushChain();

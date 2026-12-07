@@ -62,6 +62,10 @@ void WhmShell::initContext(WhmShellContext *sc,WhmContext *context)
 }
 int WhmShell::call(const char *callName,const char *eventType,WhmContext *context)
 {
+	if (!context->trusted) {
+		context->setStatus("access denied");
+		return WHM_FORBIDEN;
+	}
 	WhmShellContext *sc = NULL;
 	if (merge) {
 		//合并模式

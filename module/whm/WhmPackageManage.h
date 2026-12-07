@@ -34,7 +34,7 @@ class WhmPackageManage {
 public:
 	WhmPackageManage();
 	virtual ~WhmPackageManage();
-	WhmPackage *load(const char *file);
+	WhmPackage *load(const char *file, bool trusted = false);
 	void clean();
 	void flush();
 private:

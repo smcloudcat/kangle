@@ -61,6 +61,11 @@ static KTHREAD_FUNCTION write_stdin_thread(void* param)
 }
 bool WhmShellProcess::run(WhmShellContext *sc)
 {
+	// Public packages must never start local processes or open shell files.
+	if (!sc->trusted) {
+		sc->last_error = 128;
+		return false;
+	}
 	WhmShellCommand *c = command;
 	bool result = true;	
 	Token_t token = NULL;

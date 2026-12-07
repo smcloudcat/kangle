@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Compile and exercise the real, dependency-free first-install helper."""
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='kangle-bootstrap-') as directory:
+        base = pathlib.Path(directory)
+        exe = base / ('helper.exe' if os.name == 'nt' else 'helper')
+        command = ['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror',
+                   str(ROOT / 'test/bootstrap_credentials_helper.cpp'), '-o', str(exe)]
+        if os.name == 'nt':
+            command += ['-ladvapi32']
+        subprocess.run(command, check=True)
+        sample = base / 'config-default.xml'
+        sample.write_bytes((ROOT / 'etc/config-default.xml').read_bytes())
+        config = base / 'config.xml'
+        def run(success=True, fail=False):
+            result = subprocess.run([str(exe), str(config), str(sample), 'fail' if fail else 'ok'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert (result.returncode == 0) == success, result
+            assert not result.stdout and not result.stderr, 'credential helper leaked output'
+        run(success=False, fail=True)
+        assert not config.exists()
+        run()
+        initial = config.read_bytes()
+        match = re.search(rb"password='([0-9a-f]{64})'", initial)
+        assert match, initial
+        assert b'__KANGLE_INITIALIZE_ADMIN_PASSWORD__' not in initial
+        if os.name != 'nt':
+            assert config.stat().st_mode & 0o777 == 0o600
+        else:
+            # Protected DACL must not grant inherited Everyone/Users access.
+            acl = subprocess.check_output(['icacls', str(config)]).decode('mbcs')
+            assert '(I)' not in acl and 'S-1-1-0' not in acl, acl
+        run(fail=True)  # explicit credentials never touch the RNG/reset path
+        assert config.read_bytes() == initial
+        config.unlink()
+        run()
+        assert config.read_bytes() != initial, 'installations reused credentials'
+        config.write_bytes(b"<config><admin user='old' password='kangle'/></config>")
+        old = config.read_bytes()
+        run(fail=True)
+        assert config.read_bytes() == old
+        config.unlink()
+        shutil.copyfile(sample, config)  # documented manual-copy installation
+        marker_copy = config.read_bytes()
+        run(success=False, fail=True)
+        assert config.read_bytes() == marker_copy
+        blocked_tmp = pathlib.Path(str(config) + '.bootstrap.lock')
+        blocked_tmp.write_text('must not overwrite')
+        run(success=False)
+        assert blocked_tmp.read_text() == 'must not overwrite'
+        assert config.read_bytes() == marker_copy
+        blocked_tmp.unlink()
+        run()
+        assert re.search(rb"password='[0-9a-f]{64}'", config.read_bytes())
+        if os.name != 'nt':
+            assert config.stat().st_mode & 0o777 == 0o600
+        config.unlink()
+        sample.write_text("<config><admin password='kangle'/></config>")
+        run(success=False)  # obsolete bundled sample never enables known credentials
+        assert not config.exists()
+        config.mkdir()
+        run(success=False)
+        config.rmdir()
+        print('bootstrap credentials regression: PASS')
+
+if __name__ == '__main__':
+    main()
