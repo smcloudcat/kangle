@@ -1,6 +1,7 @@
 #ifndef KCACHE_H_22
 #define KCACHE_H_22
 #include "global.h"
+#include <atomic>
 #include "KMutex.h"
 #include "KHttpObject.h"
 #include "KObjectList.h"
@@ -252,7 +253,7 @@ public:
 	}
 	bool IsDiskCacheReady()
 	{
-		if (disk_shutdown) {
+		if (is_disk_shutdown()) {
 			return false;
 		}
 		if (clean_blocked) {
@@ -267,11 +268,22 @@ public:
 	}
 	bool is_disk_shutdown()
 	{
-		return disk_shutdown;
+		return disk_shutdown.load() != disk_enabled;
 	}
 	void shutdown_disk(bool shutdown_flag)
 	{
-		disk_shutdown = shutdown_flag;
+		// Loading/creating an index may finish after process shutdown starts.
+		// A temporary disable/enable must never reopen the terminal gate.
+		int state = disk_shutdown.load();
+		while (state != disk_terminal &&
+			!disk_shutdown.compare_exchange_weak(state,
+				shutdown_flag ? disk_disabled : disk_enabled)) {
+		}
+	}
+	void stop_disk()
+	{
+		// Admission only: existing writers/scanners/unlinks still need draining.
+		disk_shutdown.store(disk_terminal);
 	}
 	void UpdateVary(KHttpObject *obj, KVary *vary);
 	KHttpObjectHash *getHash(u_short h)
@@ -330,7 +342,8 @@ private:
 		cacheLock.Unlock();
 	}
 	volatile bool clean_blocked;
-	volatile bool disk_shutdown;
+	enum { disk_enabled = 0, disk_disabled = 1, disk_terminal = 2 };
+	std::atomic<int> disk_shutdown;
 	int count;
 	int mem_count;
 	int disk_count;

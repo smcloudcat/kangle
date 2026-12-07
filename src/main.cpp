@@ -254,7 +254,7 @@ int shutdown_fiber(void* arg, int got) {
 	conf.gam->killAllProcess(NULL);
 #endif
 	kconfig::shutdown();
-	cache.shutdown_disk(true);
+	cache.stop_disk(); // permanent admission stop; does not drain existing disk I/O
 	//conf.gvm->UnBindGlobalListens(conf.service);
 	conf.gvm->shutdown();
 	conf.default_cache = 0;

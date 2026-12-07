@@ -379,8 +379,19 @@ const char *get_obj_url_key(KHttpObject *, void *) {
 }''').replace(
         'void kasync_worker_start(kasync_worker *w, void *data, kev_result (*callback)(void *,int)) {\n w->queue.push_back({data,callback});',
         'bool inline_callback=false;\nvoid kasync_worker_start(kasync_worker *w, void *data, kev_result (*callback)(void *,int)) {\n if(inline_callback) {callback(data,0); return;}\n w->queue.push_back({data,callback});')
+    # Compile the production atomic disk gate accessors with the actual index
+    # work path. A delayed ci_load must not reopen shutdown_fiber's terminal gate.
+    cache_header = (ROOT / 'include/KCache.h').read_text(encoding='utf-8')
+    gate_methods = cache_header[cache_header.index('\tbool is_disk_shutdown()'):cache_header.index('\tvoid UpdateVary(')]
+    gate_state = cache_header[cache_header.index('\tenum { disk_enabled'):cache_header.index('\tint count;')]
+    cache_start = admission_stub.index('struct Cache {')
+    cache_end = admission_stub.index('} cache;', cache_start) + len('} cache;')
+    admission_stub = (admission_stub[:cache_start] + 'struct Cache {\n' + gate_state
+                      + '\nCache() {disk_shutdown = disk_disabled;}\n' + gate_methods
+                      + '} cache;' + admission_stub[cache_end:])
     admission_tests = r'''
 KDiskCacheIndex *dci=nullptr;
+bool pause_load=false, loading=false, resume_load=false;
 class Index : public KDiskCacheIndex {
 public:
  int cruds=0,closes=0,commits=0;
@@ -396,6 +407,12 @@ public:
  bool update(unsigned,unsigned,const char*,int) override {++cruds; return true;}
  bool del(unsigned,unsigned) override {++cruds; return true;}
  bool load(loadDiskCacheIndexCallBack) override {
+  pthread_mutex_lock(&gate);
+  if (pause_load) {
+   loading=true; pthread_cond_broadcast(&changed);
+   while(!resume_load) pthread_cond_wait(&changed,&gate);
+  }
+  pthread_mutex_unlock(&gate);
   if(reenter_load) {KHttpObject obj; start(ci_del,&obj);}
   return true;
  }
@@ -407,6 +424,17 @@ void *produce(void *data) {
 }
 void *request_close(void *data) {
  ((Index*)data)->start(ci_close,nullptr); return nullptr;
+}
+void *delayed_load(void *data) {
+ ((Index*)data)->start(ci_load,nullptr); return nullptr;
+}
+void *toggle_disk_gate(void *data) {
+ auto *c=(Cache*)data;
+ for(int i=0;i<100000;++i) {
+  c->shutdown_disk(false); c->shutdown_disk(true);
+  (void)c->is_disk_shutdown();
+ }
+ return nullptr;
 }
 int main() {
  for(int i=0;i<50;++i) {
@@ -441,6 +469,27 @@ int main() {
  {Index index; index.reenter_load=true; index.start(ci_load,nullptr);
   assert(index.cruds==1); index.start(ci_close,nullptr);
   assert(index.isShutdown() && index.closes==1); index.start(ci_add,nullptr);}
+ // The actual ci_load work method pauses during load while shutdown stops
+ // disk admission; its later shutdown_disk(false) must not undo that stop.
+ {Index index; pause_load=true; pthread_t loader;
+  cache.shutdown_disk(false); assert(!cache.is_disk_shutdown());
+  assert(pthread_create(&loader,nullptr,delayed_load,&index)==0);
+  pthread_mutex_lock(&gate);
+  while(!loading) pthread_cond_wait(&changed,&gate);
+  pthread_mutex_unlock(&gate);
+  cache.stop_disk();
+  pthread_mutex_lock(&gate); resume_load=true; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&gate);
+  assert(pthread_join(loader,nullptr)==0 && cache.is_disk_shutdown());
+  index.start(ci_close,nullptr); assert(cache.is_disk_shutdown());}
+ // Repeated concurrent temporary toggles cannot overwrite a terminal stop.
+ {Cache local; pthread_t a,b;
+  assert(pthread_create(&a,nullptr,toggle_disk_gate,&local)==0);
+  assert(pthread_create(&b,nullptr,toggle_disk_gate,&local)==0);
+  local.stop_disk();
+  for(int i=0;i<100000;++i) assert(local.is_disk_shutdown());
+  assert(pthread_join(a,nullptr)==0 && pthread_join(b,nullptr)==0);
+  local.shutdown_disk(false); assert(local.is_disk_shutdown());}
+ puts("production atomic terminal disk gate resists delayed load and concurrent enable/disable (not a disk-I/O drain)");
  puts("production command admission: 50 concurrent copy/close rounds, late rejection, online flush and inline reentry passed (worker/DB adapters)");
 }
 '''
@@ -489,7 +538,7 @@ struct Index {
  void use() {++uses;}
 };
 Index *dci=nullptr;
-struct Cache {void shutdown_disk(bool) {}} cache;
+struct Cache {void stop_disk() {}} cache;
 struct Manager {void shutdown() {}} manager;
 struct Config {Manager *gvm=&manager, *dem=nullptr; int default_cache=1, disk_cache=1;} conf;
 struct Logger {void close() {}} accessLogger, errorLogger;
