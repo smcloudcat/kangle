@@ -38,6 +38,10 @@ def request(port, host, path='/info', authorization=None, target=None):
 
 
 def main():
+    # Assertions are the acceptance oracle: optimization must never turn a
+    # failing security probe into a successful run, even with an invalid binary.
+    if sys.flags.optimize:
+        raise SystemExit('management Host service regression refuses optimized Python (-O/PYTHONOPTIMIZE)')
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     binary = str(Path(sys.argv[1]).resolve(strict=True))
