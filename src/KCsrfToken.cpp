@@ -1,6 +1,6 @@
 #include "KCsrfToken.h"
 #include "KBootstrapCredentials.h"
-#include "kmd5.h"
+#include "KSha256.h"
 #include <atomic>
 #include <string>
 #include <string.h>
@@ -26,34 +26,6 @@ const size_t kNonceSize = 16;
 std::atomic<bool> g_ready(false);
 unsigned char g_secret[kSecretSize];
 std::string g_secret_path;
-
-void hmac_md5(const unsigned char* key, size_t key_len,
-	const unsigned char* data, size_t data_len, unsigned char out[16])
-{
-	unsigned char block[64];
-	unsigned char inner[16];
-	unsigned char ipad[64];
-	unsigned char opad[64];
-	memset(block, 0, sizeof(block));
-	if (key_len > sizeof(block)) {
-		KMD5BIN((const char*)key, (int)key_len, (char*)block);
-	} else {
-		memcpy(block, key, key_len);
-	}
-	for (size_t i = 0; i < sizeof(block); ++i) {
-		ipad[i] = block[i] ^ 0x36;
-		opad[i] = block[i] ^ 0x5c;
-	}
-	KMD5_CTX ctx;
-	KMD5Init(&ctx);
-	KMD5Update(&ctx, ipad, sizeof(ipad));
-	KMD5Update(&ctx, data, (unsigned int)data_len);
-	KMD5Final(inner, &ctx);
-	KMD5Init(&ctx);
-	KMD5Update(&ctx, opad, sizeof(opad));
-	KMD5Update(&ctx, inner, sizeof(inner));
-	KMD5Final(out, &ctx);
-}
 
 void to_hex(const unsigned char* data, size_t len, char* out)
 {
@@ -173,9 +145,8 @@ bool csrf_token_init(const char* base_dir, const char* admin_user, const char* p
 	material += admin_user;
 	material += ':';
 	material += password;
-	unsigned char derived[16];
-	KMD5BIN(material.data(), (int)material.size(), (char*)derived);
-	memset(g_secret, 0, sizeof(g_secret));
+	unsigned char derived[32];
+	ksha256(material.data(), material.size(), derived);
 	memcpy(g_secret, derived, sizeof(derived));
 	g_ready.store(true);
 	return true;
@@ -188,12 +159,12 @@ bool csrf_token_issue_ttl(char* out, size_t capacity, int ttl_seconds)
 	if (!kbootstrap::random_bytes(nonce, sizeof(nonce))) return false;
 	char nonce_hex[kNonceSize * 2 + 1];
 	to_hex(nonce, sizeof(nonce), nonce_hex);
-	char message[64];
+	char message[80];
 	int message_len = snprintf(message, sizeof(message), "%lld.%s",
 		(long long)((long long)time(NULL) + ttl_seconds), nonce_hex);
 	if (message_len <= 0 || (size_t)message_len >= sizeof(message)) return false;
-	unsigned char mac[16];
-	hmac_md5(g_secret, sizeof(g_secret), (const unsigned char*)message,
+	unsigned char mac[32];
+	khmac_sha256(g_secret, sizeof(g_secret), message,
 		(size_t)message_len, mac);
 	char mac_hex[sizeof(mac) * 2 + 1];
 	to_hex(mac, sizeof(mac), mac_hex);
@@ -225,14 +196,14 @@ bool csrf_token_validate(const char* token, size_t len)
 	size_t nonce_hex_len = (size_t)(second - first - 1);
 	unsigned char nonce[kNonceSize];
 	if (!from_hex(first + 1, nonce_hex_len, nonce, sizeof(nonce))) return false;
-	unsigned char expected[16];
-	char message[64];
+	unsigned char expected[32];
+	char message[80];
 	int message_len = snprintf(message, sizeof(message), "%.*s.%.*s",
 		(int)expiry_len, token, (int)nonce_hex_len, first + 1);
 	if (message_len <= 0 || (size_t)message_len >= sizeof(message)) return false;
-	hmac_md5(g_secret, sizeof(g_secret), (const unsigned char*)message,
+	khmac_sha256(g_secret, sizeof(g_secret), message,
 		(size_t)message_len, expected);
-	unsigned char supplied[16];
+	unsigned char supplied[32];
 	size_t mac_hex_len = len - (size_t)(second + 1 - token);
 	if (!from_hex(second + 1, mac_hex_len, supplied, sizeof(supplied))) return false;
 	if (!constant_time_equal(expected, supplied, sizeof(expected))) return false;
