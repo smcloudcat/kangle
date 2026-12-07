@@ -1,3 +1,8 @@
+// Linux exposes mkostemp through GNU feature declarations; define this before
+// the first system header (kasync_config.h would be too late here).
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <string.h>
 #include <stdlib.h>
 #include <string>
@@ -6,6 +11,9 @@
 #ifndef _WIN32
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef __FreeBSD__
+#include <sys/param.h>
+#endif
 #endif
 
 #include "KDiskCache.h"
@@ -339,14 +347,23 @@ static bool publish_scan_checkpoint(const char* path, const unsigned char* data)
 	if (!ok) DeleteFileA(tmp.c_str());
 #else
 	tmp += ".XXXXXX";
+#if defined(O_CLOEXEC) && (defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 1000000))
+	// Create mode 0600 with O_EXCL and CLOEXEC in the same operation: no
+	// descriptor-inheritance window for another thread's fork/exec. Do not
+	// downgrade on failure (including kernels that reject O_CLOEXEC).
+	int fd = mkostemp(&tmp[0], O_CLOEXEC);
+	if (fd < 0) return false;
+#else
+	// Compatibility only: mkostemp is not available on every POSIX platform.
+	// This mkstemp/fcntl sequence still races concurrent fork/exec; it only
+	// guarantees CLOEXEC before checkpoint data is written. No atomic claim.
 	int fd = mkstemp(&tmp[0]); // creates mode 0600 with O_EXCL
 	if (fd < 0) return false;
-	// mkstemp does not promise close-on-exec. Fail closed before any write if
-	// the descriptor cannot be marked; this is not atomic with concurrent exec.
 	int flags = fcntl(fd, F_GETFD);
 	if (flags < 0 || fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0) {
 		close(fd); unlink(tmp.c_str()); return false;
 	}
+#endif
 	FILE* fp = fdopen(fd, "wb");
 	if (!fp) { close(fd); unlink(tmp.c_str()); return false; }
 	bool ok = fwrite(data, 1, scan_checkpoint_size, fp) == scan_checkpoint_size;

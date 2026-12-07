@@ -29,6 +29,10 @@ preamble = r'''
 #include <limits.h>
 #include <atomic>
 #include <cassert>
+#include <cerrno>
+int fault=0;
+int atomic_creates=0, portable_creates=0;
+int last_created_fd=-1;
 #ifdef _WIN32
 #include <windows.h>
 #include "KBootstrapCredentials.h"
@@ -36,12 +40,37 @@ preamble = r'''
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-FILE* checked_fdopen(int fd,const char*mode){assert((fcntl(fd,F_GETFD)&FD_CLOEXEC)!=0);return fdopen(fd,mode);}
+#include <sys/wait.h>
+#ifdef __FreeBSD__
+#include <sys/param.h>
+#endif
+const char* self_exe=nullptr;
+#if defined(O_CLOEXEC) && (defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 1000000))
+int test_mkostemp(char* path,int flags){
+ ++atomic_creates;assert(flags==O_CLOEXEC);
+ if(fault==5){errno=EINVAL;return -1;}
+ int fd=mkostemp(path,flags);assert(fd>=0);last_created_fd=fd;
+ // Observe at the creation return boundary, before production can set flags.
+ assert((fcntl(fd,F_GETFD)&FD_CLOEXEC)!=0);
+ struct stat st;assert(fstat(fd,&st)==0);assert((st.st_mode&0777)==0600);
+ // Deterministic fork/exec at that boundary: the helper must not inherit fd.
+ pid_t child=fork();assert(child>=0);
+ if(child==0){char number[32];snprintf(number,sizeof number,"%d",fd);execl(self_exe,self_exe,"--check-closed",number,(char*)nullptr);_exit(127);}
+ int status=0;assert(waitpid(child,&status,0)==child);assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
+ return fd;
+}
+#endif
+int test_mkstemp(char* path){++portable_creates;if(fault==5){errno=EIO;return -1;}last_created_fd=mkstemp(path);return last_created_fd;}
+void assert_created_fd_closed(){assert(last_created_fd>=0);errno=0;assert(fcntl(last_created_fd,F_GETFD)==-1&&errno==EBADF);}
+int test_fcntl(int fd,int cmd,int value=0){if(fault==6&&cmd==F_GETFD)return -1;if(fault==7&&cmd==F_SETFD)return -1;return fcntl(fd,cmd,value);}
+FILE* checked_fdopen(int fd,const char*mode){assert((fcntl(fd,F_GETFD)&FD_CLOEXEC)!=0);if(fault==8)return nullptr;return fdopen(fd,mode);}
+#define mkostemp test_mkostemp
+#define mkstemp test_mkstemp
+#define fcntl test_fcntl
 #define fdopen checked_fdopen
 #endif
 #define CACHE_DIR_MASK1 255
 #define CACHE_DIR_MASK2 255
-int fault=0;
 #ifdef _WIN32
 BOOL test_write(HANDLE h,LPCVOID p,DWORD n,LPDWORD w,LPOVERLAPPED o){if(fault==1){*w=0;return FALSE;}return WriteFile(h,p,n,w,o);}
 BOOL test_flush(HANDLE h){return fault==2?FALSE:FlushFileBuffers(h);}
@@ -60,6 +89,13 @@ int test_move(const char*a,const char*b){return fault==4?-1:rename(a,b);}
 #define fflush test_flush
 #define fclose test_close
 #define rename test_move
+#if defined(CHECKPOINT_FORCE_PORTABLE)
+// Exercise the production compatibility branch without changing OS headers or
+// pretending that this run proves atomic creation on unsupported platforms.
+#undef O_CLOEXEC
+#elif defined(O_CLOEXEC) && (defined(__linux__) || (defined(__FreeBSD__) && __FreeBSD_version >= 1000000))
+#define EXPECT_ATOMIC_CHECKPOINT
+#endif
 #endif
 struct KStringBuf{std::string value;const char*c_str(){return value.c_str();}};
 std::string checkpoint;
@@ -69,7 +105,12 @@ main = r'''
 std::string bytes(){FILE*f=fopen(checkpoint.c_str(),"rb");assert(f);char b[100];size_t n=fread(b,1,sizeof b,f);assert(fclose(f)==0);return std::string(b,n);}
 void raw(const unsigned char*p,size_t n){FILE*f=fopen(checkpoint.c_str(),"wb");assert(f);assert(fwrite(p,1,n,f)==n);assert(fclose(f)==0);}
 void reject(const unsigned char*p,size_t n){raw(p,n);index_scan_state.first_index=77;assert(!load_index_scan_state());assert(index_scan_state.first_index==77);}
-int main(int argc,char**argv){assert(argc==2);checkpoint=argv[1];
+int main(int argc,char**argv){
+#ifndef _WIN32
+ if(argc==3&&strcmp(argv[1],"--check-closed")==0){errno=0;return fcntl(atoi(argv[2]),F_GETFD)==-1&&errno==EBADF?0:1;}
+ self_exe=argv[0];
+#endif
+ assert(argc==2);checkpoint=argv[1];
  static_assert(sizeof(uint32_t)==4,"fixed-width format");
  // Real production init entry schedules scanning on missing and rejected files.
  init_disk_cache(true);assert(index_scan_state.need_index_progress==1&&index_scan_state.first_index==0&&index_scan_state.second_index==0);
@@ -91,6 +132,17 @@ int main(int argc,char**argv){assert(argc==2);checkpoint=argv[1];
  assert(encode_scan_checkpoint(s,p));raw(p,36);std::string old=bytes();
  index_scan_state.first_index=9;index_scan_state.second_index=10;index_scan_state.need_index_progress=1;index_scan_state.last_scan_time=1700000010;
  for(int f=1;f<=4;++f){fault=f;assert(!save_index_scan_state());fault=0;assert(bytes()==old);assert(load_index_scan_state());assert(index_scan_state.first_index==7);index_scan_state.first_index=9;}
+#ifndef _WIN32
+ // Creation errors must not silently downgrade the atomic operation. fdopen
+ // and each compatibility fcntl failure must close/unlink without publication.
+ for(int f: {5,8}){int before=portable_creates;fault=f;assert(!save_index_scan_state());fault=0;if(f==8)assert_created_fd_closed();assert(bytes()==old);if(atomic_creates)assert(portable_creates==before);}
+ if(!atomic_creates){for(int f: {6,7}){fault=f;assert(!save_index_scan_state());fault=0;assert_created_fd_closed();assert(bytes()==old);}}
+#ifdef EXPECT_ATOMIC_CHECKPOINT
+ assert(atomic_creates>0&&portable_creates==0);
+#else
+ assert(portable_creates>0&&atomic_creates==0);
+#endif
+#endif
 #ifdef _WIN32
  // Real OS sharing violation rejects replace after a successful full write.
  HANDLE held=CreateFileA(checkpoint.c_str(),GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
@@ -104,11 +156,15 @@ int main(int argc,char**argv){assert(argc==2);checkpoint=argv[1];
 }
 '''
 # Keep adapters outside production source, so both native branches compile unchanged.
-with tempfile.TemporaryDirectory(prefix='kangle-checkpoint-') as tmp:
+# Also compile POSIX's non-atomic compatibility branch on the native host.
+for portable in ([False] if sys.platform == 'win32' else [False, True]):
+ with tempfile.TemporaryDirectory(prefix='kangle-checkpoint-') as tmp:
     path = pathlib.Path(tmp)
     cpp = path / 'checkpoint.cpp'
-    cpp.write_text(preamble + state + '\nindex_scan_state_t index_scan_state;\n' + code + main, encoding='utf-8')
+    feature_prefix = src[:src.index('#include <string.h>')]
+    cpp.write_text(feature_prefix + preamble + state + '\nindex_scan_state_t index_scan_state;\n' + code + main, encoding='utf-8')
     exe = path / 'checkpoint.exe'
-    subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'include'), str(cpp), '-o', str(exe)] + (['-ladvapi32'] if sys.platform == 'win32' else []), check=True, timeout=60)
+    subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'include'), str(cpp), '-o', str(exe)] + (['-DCHECKPOINT_FORCE_PORTABLE'] if portable else []) + (['-ladvapi32'] if sys.platform == 'win32' else []), check=True, timeout=60)
     subprocess.run([str(exe), str(path / 'index.scan')], check=True, timeout=20)
     assert sorted(p.name for p in path.iterdir()) == ['checkpoint.cpp', 'checkpoint.exe', 'index.scan'], 'temporary file leaked'
+    print('PASS: ' + ('POSIX compatibility (non-atomic)' if portable else 'native checkpoint creation'))
