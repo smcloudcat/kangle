@@ -24,6 +24,16 @@ MAIN = r'''
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
+// Keep the default test credential explicit at the production API boundary.
+static bool issue(char* out, size_t size) {
+    return csrf_token_issue(out, size, "admin", "secret");
+}
+static bool validate(const char* token, size_t size) {
+    return csrf_token_validate(token, size, "admin", "secret");
+}
+static bool issue_ttl(char* out, size_t size, int ttl) {
+    return csrf_token_issue_ttl(out, size, ttl, "admin", "secret");
+}
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -38,8 +48,15 @@ static void* init_worker(void*) {
     for (int i = 0; i < 100; ++i) {
         assert(csrf_token_init(thread_base, "admin", "secret"));
         char token[200];
-        assert(csrf_token_issue(token, sizeof(token)));
-        assert(csrf_token_validate(token, strlen(token)));
+        assert(issue(token, sizeof(token)));
+        assert(validate(token, strlen(token)));
+        // Concurrent credential scopes never mutate/cache the master key.
+        char changed[200];
+        assert(csrf_token_init(thread_base, "admin", "changed"));
+        assert(csrf_token_issue(changed, sizeof(changed), "admin", "changed"));
+        assert(csrf_token_validate(changed, strlen(changed), "admin", "changed"));
+        assert(!validate(changed, strlen(changed)));
+        assert(!csrf_token_validate(token, strlen(token), "admin", "changed"));
     }
     return 0;
 }
@@ -71,8 +88,21 @@ int main(int argc, char** argv) {
         char token[200];
         if (!strcmp(argv[2], "fail")) {
             assert(!csrf_token_init(argv[1], "admin", "secret"));
-            assert(!csrf_token_issue(token, sizeof(token)));
+            assert(!issue(token, sizeof(token)));
             puts("FAIL_CLOSED");
+            return 0;
+        }
+        if (!strcmp(argv[2], "changed")) {
+            assert(csrf_token_init(argv[1], "admin", "changed"));
+            if (argc == 4) assert(!csrf_token_validate(argv[3], strlen(argv[3]), "admin", "changed"));
+            assert(csrf_token_issue(token, sizeof(token), "admin", "changed"));
+            puts(token);
+            return 0;
+        }
+        if (!strcmp(argv[2], "changed-validate")) {
+            assert(argc == 4);
+            assert(csrf_token_init(argv[1], "admin", "changed"));
+            assert(csrf_token_validate(argv[3], strlen(argv[3]), "admin", "changed"));
             return 0;
         }
         if (!strcmp(argv[2], "race")) {
@@ -91,8 +121,8 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 16; ++i) assert(!pthread_join(threads[i], NULL));
 #endif
         } else assert(csrf_token_init(argv[1], "admin", "secret"));
-        if (argc == 4) assert(csrf_token_validate(argv[3], strlen(argv[3])));
-        assert(csrf_token_issue(token, sizeof(token)));
+        if (argc == 4) assert(validate(argv[3], strlen(argv[3])));
+        assert(issue(token, sizeof(token)));
         puts(token);
         return 0;
     }
@@ -112,8 +142,8 @@ int main(int argc, char** argv) {
     const char* base = argv[1];
     char token[200];
     // Issue before init must fail closed.
-    assert(!csrf_token_issue(token, sizeof(token)));
-    assert(!csrf_token_validate("1.00.00", 7));
+    assert(!issue(token, sizeof(token)));
+    assert(!validate("1.00.00", 7));
     assert(csrf_token_init(base, "admin", "secret"));
     assert(csrf_token_init(base, "admin", "secret")); // idempotent
 
@@ -125,58 +155,95 @@ int main(int argc, char** argv) {
     assert((st.st_mode & 0777) == 0600);
 #endif
 
-    assert(csrf_token_issue(token, sizeof(token)));
+    assert(issue(token, sizeof(token)));
     size_t len = strlen(token);
     assert(len > 20 && len < sizeof(token));
-    assert(csrf_token_validate(token, len));
+    assert(validate(token, len));
     // A valid token repeated stays valid for its lifetime; no server state.
-    assert(csrf_token_validate(token, len));
+    assert(validate(token, len));
 
     // Any single-character change must be rejected.
     for (size_t i = 0; i < len; ++i) {
         std::string tampered(token, len);
         tampered[i] = tampered[i] == 'a' ? 'b' : 'a';
-        assert(!csrf_token_validate(tampered.c_str(), tampered.size()));
+        assert(!validate(tampered.c_str(), tampered.size()));
     }
     // Truncation, trailing bytes, empty, and malformed separators fail.
-    assert(!csrf_token_validate(token, len - 1));
+    assert(!validate(token, len - 1));
     std::string extra(token, len);
     extra.push_back('0');
-    assert(!csrf_token_validate(extra.c_str(), extra.size()));
-    assert(!csrf_token_validate("", 0));
-    assert(!csrf_token_validate("x", 1));
-    assert(!csrf_token_validate("1.2", 3));
-    assert(!csrf_token_validate("1..00", 5));
+    assert(!validate(extra.c_str(), extra.size()));
+    assert(!validate("", 0));
+    assert(!validate("x", 1));
+    assert(!validate("1.2", 3));
+    assert(!validate("1..00", 5));
 
     // Expired tokens are rejected; short-lived ones are accepted.
     char expired[200];
-    assert(csrf_token_issue_ttl(expired, sizeof(expired), -1));
-    assert(!csrf_token_validate(expired, strlen(expired)));
+    assert(issue_ttl(expired, sizeof(expired), -1));
+    assert(!validate(expired, strlen(expired)));
     char live[200];
-    assert(csrf_token_issue_ttl(live, sizeof(live), 60));
-    assert(csrf_token_validate(live, strlen(live)));
+    assert(issue_ttl(live, sizeof(live), 60));
+    assert(validate(live, strlen(live)));
 
     // Distinct nonces: many tokens must not collide.
     std::string first;
     for (int i = 0; i < 200; ++i) {
         char next[200];
-        assert(csrf_token_issue(next, sizeof(next)));
-        assert(csrf_token_validate(next, strlen(next)));
+        assert(issue(next, sizeof(next)));
+        assert(validate(next, strlen(next)));
         if (i == 0) first = next;
         else assert(first != next);
     }
     // Small output buffers fail closed instead of truncating a token.
     char tiny[8];
-    assert(!csrf_token_issue(tiny, sizeof(tiny)));
+    assert(!issue(tiny, sizeof(tiny)));
     // The MAC must be 64 hex characters now that HMAC-SHA-256 is used.
     const char* last_dot = strrchr(token, '.');
     assert(last_dot != NULL && strlen(last_dot + 1) == 64);
+    // g_ready's fast path must not bypass credential binding after reload.
+    assert(csrf_token_init(base, "admin", "changed"));
+    assert(!csrf_token_validate(token, len, "admin", "changed"));
+    assert(!csrf_token_validate(token, len, "other", "secret"));
+    assert(!csrf_token_validate(token, len, "admin", ""));
+    assert(!csrf_token_validate(token, len, NULL, "secret"));
+    assert(!csrf_token_issue(token, sizeof(token), "admin", NULL));
+    char changed[200];
+    assert(csrf_token_issue(changed, sizeof(changed), "admin", "changed"));
+    assert(csrf_token_validate(changed, strlen(changed), "admin", "changed"));
+    assert(!validate(changed, strlen(changed)));
+    // Old and new snapshots cannot overwrite one another's global key.
+    assert(validate(token, len));
+    // Length framing distinguishes credentials containing delimiters.
+    assert(csrf_token_issue(changed, sizeof(changed), "admin:x", "y"));
+    assert(!csrf_token_validate(changed, strlen(changed), "admin", "x:y"));
     puts("CSRF token module regression: PASS");
 }
 '''
 
 
+def check_callsite_snapshots():
+    # Source guard: config updates and both HTTP operations must share the
+    # administrator lock. Module tests cannot prove the production lock wiring.
+    config = (ROOT / 'src/KConfigParser.cpp').read_text(encoding='utf-8')
+    update = config[config.index('void on_admin_event('):config.index('void on_ssl_client_event(')]
+    assert update.index('conf.admin_lock.Lock()') < update.index('conf.admin_passwd =')
+    assert 'defer(conf.admin_lock.Unlock())' in update
+    work = (ROOT / 'src/work.cpp').read_text(encoding='utf-8')
+    check = work[work.index('static bool manage_csrf_token_ok('):
+                 work.index('static bool manage_api_write_needs_csrf(')]
+    manage = (ROOT / 'src/KHttpManage.cpp').read_text(encoding='utf-8')
+    issue = manage[manage.index('KHttpManage::handler.add(_KS("/csrf_token")'):
+                   manage.index('std::string body =', manage.index('KHttpManage::handler.add(_KS("/csrf_token")'))]
+    for text, operation in [(check, 'csrf_token_validate('), (issue, 'csrf_token_issue(')]:
+        assert text.index('conf.admin_lock.Lock()') < text.index('csrf_token_init(') < text.index(operation)
+        assert 'defer(conf.admin_lock.Unlock())' in text
+        assert 'conf.admin_user.c_str(), conf.admin_passwd.c_str())' in text[text.index(operation):]
+    print('CSRF production credential snapshot guards: PASS')
+
+
 def main():
+    check_callsite_snapshots()
     if os.name == 'nt':
         cxx = 'g++'
     else:
@@ -223,6 +290,8 @@ def main():
                     worker.communicate(timeout=10)
         for token in tokens:
             run(shared, 'validate', token)
+        changed = run(shared, 'changed', tokens[0])
+        run(shared, 'changed-validate', changed)
         assert (shared / '.csrf_secret').stat().st_size == 32
         assert not list(shared.glob('.csrf_secret.tmp-*'))
 
@@ -271,6 +340,8 @@ def main():
                 if exc.errno == errno.EROFS and not (readonly / '.csrf_secret').exists():
                     token = run(readonly, 'issue')
                     run(readonly, 'validate', token)
+                    changed = run(readonly, 'changed', token)
+                    run(readonly, 'changed-validate', changed)
                 else:
                     print('Readonly fallback control: SKIP (no EROFS filesystem)')
             else:

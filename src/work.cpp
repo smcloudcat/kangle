@@ -572,10 +572,12 @@ static bool manage_csrf_token_ok(KHttpRequest* rq) {
 	if (!rq->get_http_value(_KS("X-CSRF-Token"), &value)) {
 		return false;
 	}
+	conf.admin_lock.Lock();
+	defer(conf.admin_lock.Unlock());
 	if (!csrf_token_init(conf.path.c_str(), conf.admin_user.c_str(), conf.admin_passwd.c_str())) {
 		return false;
 	}
-	return csrf_token_validate(value.data, value.len);
+	return csrf_token_validate(value.data, value.len, conf.admin_user.c_str(), conf.admin_passwd.c_str());
 }
 static bool manage_api_write_needs_csrf(KHttpRequest* rq) {
 	return rq->sink->data.meth == METH_POST && rq->sink->data.url->path != NULL &&

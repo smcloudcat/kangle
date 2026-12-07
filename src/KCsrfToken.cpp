@@ -220,6 +220,24 @@ SecretResult create_secret_file(const std::string& path)
 #endif
 }
 
+// The persistent master key is immutable after publication. Credentials are
+// length-framed (not delimiter-concatenated) and never cached in global state.
+bool signing_key(const char* admin_user, const char* password, unsigned char* key)
+{
+	if (!g_ready.load() || admin_user == NULL || password == NULL || !*password)
+		return false;
+	std::string material = "kangle-csrf-credentials-v2:";
+	const char* fields[] = { admin_user, password };
+	for (size_t i = 0; i < 2; ++i) {
+		char length[32];
+		snprintf(length, sizeof(length), "%llu:", (unsigned long long)strlen(fields[i]));
+		material += length;
+		material += fields[i];
+	}
+	khmac_sha256(g_secret, sizeof(g_secret), material.data(), material.size(), key);
+	return true;
+}
+
 } // namespace
 
 bool csrf_token_init(const char* base_dir, const char* admin_user, const char* password)
@@ -239,25 +257,27 @@ bool csrf_token_init(const char* base_dir, const char* admin_user, const char* p
 			// use this deterministic compatibility mode. EACCES, malformed keys,
 			// insecure permissions and I/O failures must never select a new key.
 			if (admin_user == NULL || password == NULL || !*password) return false;
-			std::string material = "kangle-csrf-v1:";
-			material += admin_user;
-			material += ':';
-			material += password;
-			ksha256(material.data(), material.size(), secret);
+			// No persistent entropy is available here. Use a domain-only master
+			// so credential updates derive identically in existing/new workers.
+			// signing_key still requires and binds the current credentials.
+			static const char material[] = "kangle-csrf-readonly-master-v2";
+			ksha256(material, sizeof(material) - 1, secret);
 			result = SECRET_OK;
 		}
 	}
 	if (result != SECRET_OK) return false;
-	// Immutable for this process after release publication. Credential changes
-	// do not rotate this key; persistent keys also survive process restarts.
+	// Immutable for this process after release publication. Per-operation keys
+	// bind current credentials without ever mutating this shared master.
 	memcpy(g_secret, secret, sizeof(secret));
 	g_ready.store(true);
 	return true;
 }
 
-bool csrf_token_issue_ttl(char* out, size_t capacity, int ttl_seconds)
+bool csrf_token_issue_ttl(char* out, size_t capacity, int ttl_seconds,
+	const char* admin_user, const char* password)
 {
-	if (!g_ready.load() || out == NULL) return false;
+	unsigned char key[kSecretSize];
+	if (out == NULL || !signing_key(admin_user, password, key)) return false;
 	unsigned char nonce[kNonceSize];
 	if (!kbootstrap::random_bytes(nonce, sizeof(nonce))) return false;
 	char nonce_hex[kNonceSize * 2 + 1];
@@ -267,7 +287,7 @@ bool csrf_token_issue_ttl(char* out, size_t capacity, int ttl_seconds)
 		(long long)((long long)time(NULL) + ttl_seconds), nonce_hex);
 	if (message_len <= 0 || (size_t)message_len >= sizeof(message)) return false;
 	unsigned char mac[32];
-	khmac_sha256(g_secret, sizeof(g_secret), message,
+	khmac_sha256(key, sizeof(key), message,
 		(size_t)message_len, mac);
 	char mac_hex[sizeof(mac) * 2 + 1];
 	to_hex(mac, sizeof(mac), mac_hex);
@@ -275,14 +295,16 @@ bool csrf_token_issue_ttl(char* out, size_t capacity, int ttl_seconds)
 	return total > 0 && (size_t)total < capacity;
 }
 
-bool csrf_token_issue(char* out, size_t capacity)
+bool csrf_token_issue(char* out, size_t capacity, const char* admin_user, const char* password)
 {
-	return csrf_token_issue_ttl(out, capacity, kTokenTtlSeconds);
+	return csrf_token_issue_ttl(out, capacity, kTokenTtlSeconds, admin_user, password);
 }
 
-bool csrf_token_validate(const char* token, size_t len)
+bool csrf_token_validate(const char* token, size_t len, const char* admin_user, const char* password)
 {
-	if (!g_ready.load() || token == NULL || len == 0 || len > 200) return false;
+	unsigned char key[kSecretSize];
+	if (token == NULL || len == 0 || len > 200 ||
+		!signing_key(admin_user, password, key)) return false;
 	const char* first = (const char*)memchr(token, '.', len);
 	if (first == NULL) return false;
 	const char* second = (const char*)memchr(first + 1, '.', len - (size_t)(first + 1 - token));
@@ -304,7 +326,7 @@ bool csrf_token_validate(const char* token, size_t len)
 	int message_len = snprintf(message, sizeof(message), "%.*s.%.*s",
 		(int)expiry_len, token, (int)nonce_hex_len, first + 1);
 	if (message_len <= 0 || (size_t)message_len >= sizeof(message)) return false;
-	khmac_sha256(g_secret, sizeof(g_secret), message,
+	khmac_sha256(key, sizeof(key), message,
 		(size_t)message_len, expected);
 	unsigned char supplied[32];
 	size_t mac_hex_len = len - (size_t)(second + 1 - token);
