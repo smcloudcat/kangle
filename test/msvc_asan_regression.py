@@ -31,9 +31,11 @@ def compiler_environment(vcvars):
         vcvars = Path(install) / 'VC/Auxiliary/Build/vcvars64.bat'
     if not Path(vcvars).is_file():
         raise RuntimeError('vcvars64.bat not found: ' + str(vcvars))
+    # cmd's SET is a built-in: /u emits UTF-16LE regardless of the active
+    # console/Python code page, preserving non-ASCII environment paths.
     output = subprocess.check_output(
-        'cmd.exe /d /s /c "call "{}" >nul && set"'.format(vcvars),
-        text=True, timeout=60)
+        'cmd.exe /d /u /s /c "call "{}" >nul && set"'.format(vcvars),
+        encoding='utf-16-le', timeout=60)
     env = os.environ.copy()
     for line in output.splitlines():
         key, separator, value = line.partition('=')
