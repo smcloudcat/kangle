@@ -1410,6 +1410,16 @@ void KHttpManage::parsePostData() {
 	buffer[postLen] = 0;
 	postData = buffer;
 }
+/* Only these fixed local authorities may use the configured ~loopback
+ * passwordless shortcut. Matching Origin to the request Host does not stop
+ * DNS rebinding: both can name an attacker-controlled domain. KUrl stores
+ * IPv6 hosts without brackets. Do not resolve DNS or trust forwarded headers.
+ * Other authorities (including reverse proxies) must authenticate normally;
+ * a configurable management-domain allowlist is a separate future contract. */
+static bool manage_passwordless_host(const char* host) {
+	return host != NULL && (strcmp(host, "127.0.0.1") == 0 ||
+		strcmp(host, "::1") == 0 || strcasecmp(host, "localhost") == 0);
+}
 bool checkManageLogin(KHttpRequest* rq) {
 	kgl_str_t result;
 	if (rq->get_http_value(_KS(X_REAL_IP_HEADER), &result)) {
@@ -1436,9 +1446,11 @@ bool checkManageLogin(KHttpRequest* rq) {
 		if (!matchManageIP(ips, conf.admin_ips, matched_ip)) {
 			return false;
 		}
-		if (matched_ip[0] == '~') {
+		if (matched_ip[0] == '~' && manage_passwordless_host(rq->sink->data.raw_url.host)) {
 			return true;
 		}
+		// An untrusted authority must not inherit loopback's passwordless
+		// privilege, but explicit Basic/Digest credentials remain supported.
 	}
 	if (rq->auth == NULL) {
 		return false;

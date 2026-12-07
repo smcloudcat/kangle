@@ -66,8 +66,29 @@ bool parse_url(const char* text, KUrl* out) {
  return !authority.empty();
 }
 struct Data { int meth = METH_GET; KUrl raw_url; KUrl* url = &raw_url; };
-struct Sink { Data data; };
+struct Sink {
+ Data data; const char* peer = "127.0.0.1"; bool closed = false;
+ void shutdown() { closed = true; }
+ void get_peer_ip(char* out, size_t size) { std::strncpy(out, peer, size); }
+};
+struct Auth {
+ bool valid = true, session = true, stale_nonce = false;
+ int getType() { return 1; }
+ const char* getUser() { return "admin"; }
+ bool verify(void*, const char*, int) { return valid; }
+ bool verifySession(void*) { return session; }
+};
+#define MAXIPLEN 64
+#define X_REAL_IP_HEADER "X-Real-IP"
+struct KFile { bool open(const char*, int) { return false; } };
+const int fileRead = 0;
+struct {
+ std::string path, admin_user = "admin", admin_passwd;
+ std::vector<KString> admin_ips;
+ int auth_type = 1, passwd_crypt = 0;
+} conf;
 struct KHttpRequest {
+ Auth* auth = nullptr;
  Sink object; Sink* sink = &object; std::map<std::string,std::string> headers;
  bool get_http_value(const char* key, size_t, kgl_str_t* value) {
   auto it = headers.find(key); if (it == headers.end()) return false;
@@ -163,6 +184,39 @@ int main() {
  assert(!match("::ffff:127.0.0.1",{"~::ffff:127.0.0.1"}));
  assert(match("10.0.0.1",{"10.0.0.1"}) && matched[0] != '~');
  assert(match("10.0.0.1",{"*"}) && matched == "*");
+ // Exercise the actual login branch, not just the Host allowlist. Request
+ // fixtures are inert; this does not claim socket/parser integration coverage.
+ assert(!manage_passwordless_host(nullptr));
+ for (const char* peer : {"127.0.0.1", "::1"}) {
+  rq.sink->peer = peer; conf.admin_ips = {std::string("~") + peer};
+  rq.headers.clear(); rq.auth = nullptr;
+  for (const char* host : {"127.0.0.1", "::1", "localhost", "LOCALHOST"}) {
+   rq.sink->data.raw_url.host = host;
+   assert(checkManageLogin(&rq));
+  }
+  for (const char* host : {"evil.test", "admin.test", "localhost.evil.test",
+   "localhost.", "127.0.0.1.evil.test", "127.1", "2130706433",
+   "0x7f000001", "::ffff:127.0.0.1", "[::1]", "", "10.0.0.1"}) {
+   rq.sink->data.raw_url.host = host;
+   // Even same-origin metadata does not grant passwordless access.
+   rq.headers = {{"Sec-Fetch-Site", "same-origin"}};
+   assert(!checkManageLogin(&rq));
+   Auth auth; rq.auth = &auth;
+   assert(checkManageLogin(&rq)); // authenticated remote/proxy authority
+   auth.valid = false; assert(!checkManageLogin(&rq));
+   auth.valid = true; auth.session = false;
+   assert(!checkManageLogin(&rq) && auth.stale_nonce);
+   rq.auth = nullptr;
+  }
+  rq.sink->data.raw_url.host = nullptr;
+  assert(!checkManageLogin(&rq));
+ }
+ // Ordinary source allowlisting never grants the passwordless shortcut.
+ rq.sink->peer = "127.0.0.1"; rq.sink->data.raw_url.host = "localhost";
+ for (const char* entry : {"127.0.0.1", "*"}) {
+  conf.admin_ips = {entry}; assert(!checkManageLogin(&rq));
+  Auth auth; rq.auth = &auth; assert(checkManageLogin(&rq)); rq.auth = nullptr;
+ }
  std::cout << "management policy regression: PASS\n";
 }
 '''
@@ -381,10 +435,12 @@ def main():
     assert "<form method='post' action='/process_kill?" in process_page
     assert "href='/process_kill" not in process_page
     match = extract(ROOT / 'src/KHttpManage.cpp', 'bool matchManageIP(')
+    passwordless_host = extract(ROOT / 'src/KHttpManage.cpp', 'static bool manage_passwordless_host(')
+    login = extract(ROOT / 'src/KHttpManage.cpp', 'bool checkManageLogin(')
     with tempfile.TemporaryDirectory(prefix='kangle-manage-policy-') as tmp:
         src = Path(tmp) / 'policy.cpp'
         exe = Path(tmp) / 'policy.exe'
-        src.write_text(PRELUDE + policy + '\n' + post_policy + '\n' + command_policy + '\n' + put + '\n' + match + '\n' + TESTS, encoding='utf-8')
+        src.write_text(PRELUDE + policy + '\n' + post_policy + '\n' + command_policy + '\n' + put + '\n' + match + '\n' + passwordless_host + '\n' + login + '\n' + TESTS, encoding='utf-8')
         subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
         native_page_javascript(tmp)
