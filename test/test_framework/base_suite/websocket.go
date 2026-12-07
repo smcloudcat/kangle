@@ -33,6 +33,7 @@ func HandleWebsocket(res http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		panic(err.Error())
 	}
+	defer ws.Close()
 	for {
 		messageType, messageContent, err := ws.ReadMessage()
 		if err != nil {
@@ -115,6 +116,13 @@ func check_websocket_over_h2(port int) {
 	}
 	common.AssertSame(msgType, 1)
 	common.AssertSame(string(msg), "hello")
+	// Finish the WebSocket protocol instead of only dropping the downstream
+	// TCP connection: proxies may retain an upgraded origin until a close frame.
+	common.AssertSame(conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+		time.Now().Add(2*time.Second)), nil)
+	_, _, err = conn.ReadMessage()
+	common.Assert("websocket clean close", websocket.IsCloseError(err, websocket.CloseNormalClosure))
 }
 func test_websocket_over_h2() {
 	check_websocket_over_h2(9999) //一次代理

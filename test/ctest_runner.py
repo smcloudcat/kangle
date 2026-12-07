@@ -2,7 +2,7 @@
 """CTest entry point; uses built targets, never a source-tree installation.
 
 The default suite uses only Python's standard library and loopback origins.
-Legacy Go tests are deliberately opt-in: they bind fixed/wildcard ports and
+Legacy Go tests are deliberately opt-in: they bind fixed loopback ports and
 require a Go toolchain/module cache. Their source and installation are copied
 before use; go mod tidy is intentionally never run.
 """

@@ -3,6 +3,7 @@ package access_suite
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"test_framework/common"
 	"test_framework/config"
@@ -35,9 +36,13 @@ func check_status_code() {
 		common.AssertSame(common.Read(resp), "origin-content")
 	})
 	common.AssertSame(atomic.LoadInt32(&statusCodeOriginHits), int32(1))
+	// Compare the served bytes with the actual fixture: Git may check text
+	// files out with CRLF on Windows. Do not relax the response comparison.
+	errorPage, err := os.ReadFile(config.Cfg.BasePath + "/www/status-code.html")
+	common.AssertSame(err, nil)
 	common.Getx(path, host, map[string]string{"X-Test-Status-Code": "1"}, func(resp *http.Response, err error) {
 		common.AssertSame(err, nil)
 		common.AssertSame(resp.StatusCode, 451)
-		common.AssertSame(common.Read(resp), "status-code-error-page\n")
+		common.AssertSame(common.Read(resp), string(errorPage))
 	})
 }

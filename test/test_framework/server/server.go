@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"runtime"
 	"sync"
 	"test_framework/common"
 	"test_framework/config"
@@ -62,6 +63,11 @@ func WaitIdle(quietPeriod, timeout time.Duration) bool {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Preserve the blocked origin handlers when a regression prevents quiescence.
+	// Without this, the caller's panic only shows its own goroutine.
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	fmt.Printf("origin idle timeout; goroutines:\n%s\n", buf[:n])
 	return false
 }
 
@@ -143,7 +149,7 @@ func Start() {
 		}
 	}()
 	go func() {
-		err := http.ListenAndServe("0.0.0.0:4411", h2c.NewHandler(handler, h2s))
+		err := http.ListenAndServe("127.0.0.1:4411", h2c.NewHandler(handler, h2s))
 		if err != nil {
 			panic(err)
 		}
