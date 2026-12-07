@@ -261,10 +261,11 @@ int shutdown_fiber(void* arg, int got) {
 #ifdef ENABLE_DISK_CACHE
 	if (conf.disk_cache > 0) {
 		saveCacheIndex(true); // terminal close, not a proven clean shutdown
-		if (dci) {
-			delete dci;
-			dci = nullptr;
-		}
+		// dci is process-lifetime state. Requests, GC, scanners and queued
+		// callbacks can still hold its raw pointer here, even when save returns
+		// early after an index failure. Closing its queue is not a producer
+		// barrier, so deleting (or clearing) it here races those users. Keep the
+		// terminal owner alive until process exit; do not certify clean below.
 	}
 #endif
 #ifdef ENABLE_VH_RUN_AS

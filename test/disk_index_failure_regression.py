@@ -360,3 +360,76 @@ int main(int argc,char **argv) {
     assert 'bool saveCacheIndex(bool close_index = false);' in (ROOT / 'include/cache.h').read_text()
     assert 'saveCacheIndex(true);' in (ROOT / 'src/main.cpp').read_text()
     print('production worker hard-exit stays dirty; no production clean-close caller passed')
+
+    # Execute the production terminal path, not a copied implementation. Pending
+    # callbacks and producers deliberately resume only AFTER shutdown_fiber has
+    # returned (MALLOCDEBUG branch). A failed save does not wait for callbacks;
+    # a successful index save still cannot drain unrelated disk producers.
+    main_source = (ROOT / 'src/main.cpp').read_text()
+    shutdown_body = main_source[main_source.index('int shutdown_fiber('):main_source.index('void shutdown_safe_process()')]
+    shutdown_stub = r'''
+#include <atomic>
+#include <cassert>
+#include <pthread.h>
+#include <initializer_list>
+#include <cstdio>
+#define ENABLE_DISK_CACHE
+#define MALLOCDEBUG
+#define KLOG_ERR 1
+#define klog(...) ((void)0)
+const int PROGRAM_QUIT_IMMEDIATE=1, PROGRAM_QUIT_SHUTDOWN=2;
+int quit_program_flag=0;
+std::atomic<int> destroyed{0}, uses{0};
+struct Index {
+ ~Index() {++destroyed;}
+ void use() {++uses;}
+};
+Index *dci=nullptr;
+struct Cache {void shutdown_disk(bool) {}} cache;
+struct Manager {void shutdown() {}} manager;
+struct Config {Manager *gvm=&manager, *dem=nullptr; int default_cache=1, disk_cache=1;} conf;
+struct Logger {void close() {}} accessLogger, errorLogger;
+struct Program {void deletePid() {}} singleProgram;
+namespace kconfig {void shutdown() {}}
+bool save_result=false;
+int saves=0;
+bool saveCacheIndex(bool terminal) {assert(terminal); ++saves; return save_result;}
+'''
+    shutdown_tests = r'''
+pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t ready=PTHREAD_COND_INITIALIZER;
+bool resume=false;
+Index *pending_owner=nullptr;
+void *late_user(void *producer) {
+ pthread_mutex_lock(&gate);
+ while(!resume) pthread_cond_wait(&ready,&gate);
+ pthread_mutex_unlock(&gate);
+ assert(destroyed==0 && dci==pending_owner);
+ (producer ? dci : pending_owner)->use();
+ return nullptr;
+}
+int main() {
+ for (bool result : {false,true}) {
+  save_result=result; destroyed=0; uses=0; resume=false;
+  dci=new Index; pending_owner=dci;
+  // One callback has already captured param->owner. Another producer has not
+  // yet read dci. Neither may observe a destroyed or cleared terminal owner.
+  pthread_t callback,producer;
+  assert(pthread_create(&callback,nullptr,late_user,nullptr)==0);
+  assert(pthread_create(&producer,nullptr,late_user,&producer)==0);
+  assert(shutdown_fiber(nullptr,0)==0);
+  assert(quit_program_flag==PROGRAM_QUIT_SHUTDOWN);
+  assert(destroyed==0 && dci==pending_owner);
+  pthread_mutex_lock(&gate); resume=true; pthread_cond_broadcast(&ready); pthread_mutex_unlock(&gate);
+  assert(pthread_join(callback,nullptr)==0 && pthread_join(producer,nullptr)==0);
+  assert(uses==2 && destroyed==0);
+  // Only the test's explicit all-producers-joined barrier allows destruction.
+  delete dci; dci=nullptr; assert(destroyed==1);
+ }
+ assert(saves==2);
+ puts("production shutdown retains terminal index owner for pending callbacks/producers (failed and successful save)");
+}
+'''
+    cpp.write_text(shutdown_stub + shutdown_body + shutdown_tests)
+    subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-pthread', str(cpp), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, cwd=path)
