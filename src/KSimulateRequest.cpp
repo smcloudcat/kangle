@@ -237,6 +237,7 @@ int WINAPI async_download_header_finish(void* arg, uint16_t status_code, int64_t
 		for (int attempt = 0; attempt < 64; ++attempt) {
 			unsigned char random[16];
 			if (!kbootstrap::random_bytes(random, sizeof(random))) {
+				dw->code += 1000;
 				delete fs;
 				return 1;
 			}
@@ -256,6 +257,7 @@ int WINAPI async_download_header_finish(void* arg, uint16_t status_code, int64_t
 			}
 		}
 		if (dw->temporary_file.empty()) {
+			dw->code += 1000;
 			delete fs;
 			return 1;
 		}

@@ -158,7 +158,9 @@ int kgl_simuate_http_request(kgl_async_http* ctx, kfiber** fiber) {
     temporary=dw->temporary_file;
     if (rng_failed) {
         assert(header_result==1 && !dw->st && temporary.empty());
-        assert(ctx->body(ctx->arg,nullptr,0)==0);
+        // Even zero-length/otherwise successful completion cannot mask a
+        // header-stage RNG failure; production must set the error itself.
+        assert(ctx->body(ctx->arg,nullptr,1)==0);
         *fiber=nullptr;
         return 0;
     }
@@ -240,6 +242,8 @@ int main() {
     rejected.save_file="missing-parent/download.dat";
     assert(async_download_header_finish(&rejected,200,8)==1);
     assert(!rejected.st && rejected.temporary_file.empty());
+    assert(async_download_body_hook(&rejected,nullptr,1)==0);
+    assert(rejected.code==1200);
     assert(read_file("download.dat")=="winner2");
 #ifdef _WIN32
     if (CreateSymbolicLinkA("link.tmp","download.dat",0x2)) {

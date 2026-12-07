@@ -22,7 +22,7 @@ public:
 		FILE_HANDLE handle = CreateFileA(str, GENERIC_WRITE, 0, NULL, CREATE_NEW,
 			FILE_ATTRIBUTE_NORMAL, NULL);
 #else
-		FILE_HANDLE handle = ::open(str, O_WRONLY | O_CREAT | O_EXCL, 0600);
+		FILE_HANDLE handle = ::open(str, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 #endif
 		if (!kflike(handle)) {
 			return false;
