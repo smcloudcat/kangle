@@ -20,6 +20,7 @@ found for it is turned into a response header X-Geo-<label> by later chains.
 Usage: python3 test/geo_mark_regression.py /absolute/path/to/kangle
 Uses an isolated prefix and does not change the installed configuration.
 """
+import gzip
 import http.client
 import http.server
 import os
@@ -195,7 +196,7 @@ def write_config(root, port, admin, geo_attrs):
 def reload(admin):
     conn = http.client.HTTPConnection('127.0.0.1', admin, timeout=10)
     try:
-        conn.request('GET', '/core.whm?whm_call=reload',
+        conn.request('POST', '/core.whm?whm_call=reload', body=b'',
                      headers={'Authorization': 'Basic cHJvYmU6cHJvYmU='})
         response = conn.getresponse()
         body = response.read()
@@ -209,6 +210,7 @@ class GeoOrigin(http.server.BaseHTTPRequestHandler):
     Content-Length and closes the connection."""
     body = b''
     cut = False
+    compressed = False
     hits = 0
 
     def do_GET(self):
@@ -216,6 +218,8 @@ class GeoOrigin(http.server.BaseHTTPRequestHandler):
         cls.hits += 1
         self.send_response(200)
         self.send_header('Content-Length', str(len(cls.body) + (100 if cls.cut else 0)))
+        if cls.compressed:
+            self.send_header('Content-Encoding', 'gzip')
         self.end_headers()
         self.wfile.write(cls.body)
         self.close_connection = True
@@ -300,6 +304,33 @@ def run(binary):
         GeoOrigin.cut = False
         GeoOrigin.body = b'*P\n172.16.0.0/12\n'
         wait_for(port, '172.20.1.1', 'P', 'a later download with new content is loaded')
+
+        # This geo url invokes kgl_async_download -> KGzipDecompress. These are
+        # not ordinary reverse-proxy decompression checks. Content-Length is
+        # exact even when the gzip stream is corrupt or has a missing trailer.
+        GeoOrigin.compressed = True
+        good = b'*H\n172.16.0.0/12\n'
+        GeoOrigin.body = gzip.compress(good)
+        wait_for(port, '172.20.1.1', 'H', 'complete gzip download is decoded and loaded')
+        downloaded = root + '/etc/geo_dl.txt'
+        with open(downloaded, 'rb') as f:
+            assert f.read() == good, 'gzip download saved encoded bytes'
+        corrupt = bytearray(gzip.compress(b'*Q\n172.16.0.0/12\n'))
+        corrupt[-8] ^= 1
+        for label, body in (
+                ('CRC error', bytes(corrupt)),
+                ('missing trailer', gzip.compress(b'*Q\n172.16.0.0/12\n')[:-8]),
+                ('truncated payload', gzip.compress(b'*Q\n172.16.0.0/12\n')[:15])):
+            GeoOrigin.body = body
+            hits = GeoOrigin.hits
+            wait_hits(hits + 2, label)
+            check_cases(port, [('172.20.1.1', 'H')], label + ' keeps old geo data')
+            with open(downloaded, 'rb') as f:
+                assert f.read() == good, label + ' promoted invalid .tmp file'
+        GeoOrigin.body = gzip.compress(b'*P\n') + gzip.compress(b'172.16.0.0/12\n')
+        wait_for(port, '172.20.1.1', 'P', 'concatenated gzip members are decoded and loaded')
+        with open(downloaded, 'rb') as f:
+            assert f.read() == b'*P\n172.16.0.0/12\n', 'concatenated gzip saved wrong bytes'
         print('geo mark regression passed', flush=True)
     except Exception:
         try:

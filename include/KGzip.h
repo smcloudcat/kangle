@@ -45,7 +45,8 @@ private:
 	z_stream strm;
 	bool isSuccess;
 	bool use_deflate;
-	int in_skip ;
+	bool finished;
+	KGL_RESULT error;
 };
 bool pipe_gzip_compress(int gzip_level, kgl_response_body* body);
 #endif /* KGZIP_H_ */

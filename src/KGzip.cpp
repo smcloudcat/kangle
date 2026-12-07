@@ -135,67 +135,6 @@ StreamState KGzipCompress::compress(void* rq, int flush_flag) {
 	return STREAM_WRITE_SUCCESS;
 }
 #endif
-KGzipDecompress::KGzipDecompress(bool use_deflate, KWStream* st, bool autoDelete) : KHttpStream(st) {
-	isSuccess = false;
-	memset(&strm, 0, sizeof(strm));
-	this->use_deflate = use_deflate;
-	if (use_deflate) {
-		in_skip = 0;
-	} else {
-		in_skip = 10;
-	}
-	if (inflateInit2(&strm, -MAX_WBITS) != Z_OK) {
-		return;
-	}
-	isSuccess = true;
-	return;
-}
-StreamState KGzipDecompress::decompress( int flush_flag) {
-	int ret = 0;
-	char out[GZIP_CHUNK];
-	do {
-		strm.avail_out = GZIP_CHUNK;
-		strm.next_out = (unsigned char*)out;
-		ret = inflate(&strm, flush_flag); /* no bad return value */
-		switch (ret) {
-		case Z_NEED_DICT:
-			ret = Z_DATA_ERROR;     /* and fall through */
-		case Z_DATA_ERROR:
-		case Z_MEM_ERROR:
-			return STREAM_WRITE_FAILED;
-		case Z_BUF_ERROR:
-			break;
-		}
-		int have = GZIP_CHUNK - strm.avail_out;
-		if (have > 0) {
-			StreamState result = st->write_all( out, have);
-			if (result != STREAM_WRITE_SUCCESS) {
-				return result;
-			}
-		}
-	} while (strm.avail_out == 0);
-	return STREAM_WRITE_SUCCESS;
-}
-StreamState KGzipDecompress::write_end(KGL_RESULT result) {
-	KGL_RESULT result2 = decompress(Z_FINISH);
-	if (result2 != KGL_OK) {
-		return KHttpStream::write_end(result2);
-	}
-	return KHttpStream::write_end( result);
-}
-StreamState KGzipDecompress::write_all(const char* str, int len) {
-	int skip_len = KGL_MIN(in_skip, len);
-	in_skip -= skip_len;
-	strm.avail_in = len - skip_len;
-	strm.next_in = (unsigned char*)str + skip_len;
-	if (strm.avail_in > 0) {
-		return decompress(Z_NO_FLUSH);
-	}
-	return STREAM_WRITE_SUCCESS;
-}
-KGzipDecompress::~KGzipDecompress() {
-	inflateEnd(&strm);
-}
 struct kgzip_context : kgl_forward_body
 {
 	z_stream strm;
