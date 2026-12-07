@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "kasync_file.h"
 #include <list>
+#include <atomic>
 #ifndef _WIN32
 #define KGL_DISK_CACHE_ALIGN_HEAD 1
 #endif
@@ -99,6 +100,6 @@ enum cor_result
 bool obj_can_disk_cache(KHttpRequest *rq, KHttpObject *obj);
 cor_result create_http_object(KHttpObject *obj,const char *url, uint32_t flag_encoding,const char *verified_filename=NULL);
 cor_result create_http_object2(KHttpObject *obj, char *url, uint32_t flag_encoding, const char *verified_filename = NULL);
-extern volatile bool index_progress;
+extern std::atomic<bool> index_progress;
 extern index_scan_state_t index_scan_state;
 #endif

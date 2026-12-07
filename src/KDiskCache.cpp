@@ -26,8 +26,9 @@
 static std::list<std::string> partfiles;
 static std::map<std::string, bool> partobjs;
 #endif
-//扫描进程是否存在
-volatile bool index_progress = false;
+// Owns the synchronous rebuild or queued/running background scan. Atomic
+// admission prevents their shared directory bookkeeping from overlapping.
+std::atomic<bool> index_progress(false);
 index_scan_state_t index_scan_state;
 static int load_count = 0;
 static INT64 recreate_start_time = 0;
@@ -540,11 +541,14 @@ bool recreate_index(const char* path, int& first_dir_index, int& second_dir_inde
 }
 void recreate_index(time_t start_time)
 {
-	if (index_progress || cache.is_disk_terminal()) {
+	if (cache.is_disk_terminal()) {
+		return;
+	}
+	bool expected = false;
+	if (!index_progress.compare_exchange_strong(expected, true)) {
 		return;
 	}
 	recreate_start_time = start_time;
-	index_progress = true;
 	klog(KLOG_ERR, "now recreate the index file,It may be use more time.Please wait...\n");
 	KString path;
 	if (*conf.disk_cache_dir) {
@@ -650,16 +654,21 @@ KTHREAD_FUNCTION scan_disk_cache_thread(void* param)
 }
 void scan_disk_cache()
 {
-	if (index_progress || cache.is_disk_shutdown()) {
+	if (cache.is_disk_shutdown()) {
 		return;
 	}
-	if (!index_scan_state.need_index_progress) {
+	bool expected = false;
+	if (!index_progress.compare_exchange_strong(expected, true)) {
 		return;
 	}
-	if (!conf.diskWorkTime.checkTime(time(NULL))) {
+	// Read scanner-owned state only after admission, not in a check/set gap.
+	if (!index_scan_state.need_index_progress ||
+		!conf.diskWorkTime.checkTime(time(NULL))) {
+		index_progress = false;
 		return;
 	}
-	index_progress = true;
+	// Ownership transfers to the queued callback only on successful submit.
+	// A callback queued just before terminal stop cancels at its entry gate.
 	if (!kthread_pool_start(scan_disk_cache_thread, NULL)) {
 		index_progress = false;
 	}

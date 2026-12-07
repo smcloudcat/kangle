@@ -114,10 +114,15 @@ struct KStringBuf {std::string s; template<class T>KStringBuf &operator<<(T t){s
  const char *c_str(){return s.c_str();} void clear(){s.clear();}
  void add_as_hex(int n){s+=char('0'+n);}};
 using KString=std::string;
-struct KTimeMatch {bool allowed=true; bool checkTime(time_t){return allowed;}};
+bool pause_time=false, time_entered=false, resume_time=false;
+struct KTimeMatch {bool allowed=true; bool checkTime(time_t){
+ pthread_mutex_lock(&gate);
+ if(pause_time){time_entered=true;pthread_cond_broadcast(&changed);
+  while(!resume_time)pthread_cond_wait(&changed,&gate);}
+ pthread_mutex_unlock(&gate);return allowed;}};
 struct {const char *disk_cache_dir="cache/",*path=""; KTimeMatch diskWorkTime;} conf;
 struct {int first_index=0,second_index=0,need_index_progress=1; time_t last_scan_time=0;} index_scan_state;
-bool index_progress=false;
+std::atomic<bool> index_progress(false);
 int saves=0,dirs=0,opens=0,unlinks=0,stops_in_dir=0;
 INT64 recreate_start_time=0;
 int load_count=0;
@@ -136,11 +141,23 @@ cor_result create_http_object(KFile *,KHttpObject *obj,unsigned,const char *file
  if(stop_in_create)cache.stop_disk();
  char url[]="http://host";
  return create_http_object2(obj,url,0,file);}
-void recreate_index_dir(const char *){++dirs;if(stops_in_dir)cache.stop_disk();}
+bool pause_dir=false, dir_entered=false, resume_dir=false;
+void recreate_index_dir(const char *){
+ pthread_mutex_lock(&gate);
+ ++dirs;if(pause_dir){dir_entered=true;pthread_cond_broadcast(&changed);
+  while(!resume_dir)pthread_cond_wait(&changed,&gate);}
+ pthread_mutex_unlock(&gate);
+ if(stops_in_dir)cache.stop_disk();}
+int submissions=0;bool submit_ok=true;void (*queued_scan)(void *)=nullptr;
+bool kthread_pool_start(void (*callback)(void *),void *){
+ ++submissions;if(submit_ok)queued_scan=callback;return submit_ok;}
 '''
 loops = function(source, 'bool recreate_index(const char* path,')
 rebuild = function(source, 'void recreate_index(time_t start_time)')
 thread = function(source, 'KTHREAD_FUNCTION scan_disk_cache_thread(')
+scan = function(source, 'void scan_disk_cache()')
+assert 'extern std::atomic<bool> index_progress;' in enum_source
+assert 'std::atomic<bool> index_progress(false);' in source
 file_index = function(source, 'int create_file_index(')
 orphan_cleanup = function(source, 'void clean_disk_orphan_files(')
 load = function(index_source, 'bool loadDiskCacheIndex(')
@@ -244,12 +261,55 @@ int main(){
  puts("production scan time-window pause remains resumable, not terminal cancellation");
 }
 '''
+admission_tests = r'''
+void *background_entry(void *){scan_disk_cache();return nullptr;}
+void *rebuild_entry(void *){recreate_index((time_t)123);return nullptr;}
+int main(){
+ cache.shutdown_disk(false);
+ // Hold the first real scan entry in its time predicate. The second entry
+ // must not read scanner-owned state, submit work, or overlap a rebuild.
+ for(int i=0;i<50;++i){
+  index_scan_state.first_index=0;index_scan_state.second_index=0;
+  index_scan_state.need_index_progress=1;pause_time=true;time_entered=false;resume_time=false;
+  pthread_t owner;assert(pthread_create(&owner,nullptr,background_entry,nullptr)==0);
+  pthread_mutex_lock(&gate);while(!time_entered)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
+  assert(index_progress);int before=submissions,old_dirs=dirs;
+  scan_disk_cache();recreate_index((time_t)999);
+  assert(submissions==before&&dirs==old_dirs&&recreate_start_time==0);
+  pthread_mutex_lock(&gate);resume_time=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&gate);
+  assert(pthread_join(owner,nullptr)==0);pause_time=false;
+  assert(index_progress&&submissions==before+1&&queued_scan);
+  // Successful submission owns admission even before callback starts.
+  scan_disk_cache();recreate_index((time_t)999);assert(submissions==before+1&&dirs==old_dirs);
+  queued_scan(nullptr);assert(!index_progress&&dirs==old_dirs+4);
+ }
+ // The synchronous entry also owns the same gate throughout directory I/O.
+ index_scan_state.need_index_progress=1;pause_dir=true;dir_entered=false;resume_dir=false;
+ pthread_t owner;assert(pthread_create(&owner,nullptr,rebuild_entry,nullptr)==0);
+ pthread_mutex_lock(&gate);while(!dir_entered)pthread_cond_wait(&changed,&gate);pthread_mutex_unlock(&gate);
+ int before=submissions;assert(index_progress&&recreate_start_time==123);
+ scan_disk_cache();recreate_index((time_t)999);assert(submissions==before&&recreate_start_time==123);
+ pthread_mutex_lock(&gate);resume_dir=true;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&gate);
+ assert(pthread_join(owner,nullptr)==0);pause_dir=false;assert(!index_progress);
+ // Failed submission, time-window refusal and no-work each release admission.
+ submit_ok=false;scan_disk_cache();assert(!index_progress&&submissions==before+1);
+ submit_ok=true;conf.diskWorkTime.allowed=false;scan_disk_cache();assert(!index_progress&&submissions==before+1);
+ conf.diskWorkTime.allowed=true;index_scan_state.need_index_progress=0;
+ scan_disk_cache();assert(!index_progress&&submissions==before+1);
+ index_scan_state.need_index_progress=1;scan_disk_cache();assert(index_progress&&submissions==before+2);
+ // Queued-before-stop admission cancels without scan I/O, and does not reopen.
+ int old_dirs=dirs;cache.stop_disk();queued_scan(nullptr);
+ assert(!index_progress&&dirs==old_dirs&&index_scan_state.need_index_progress==1);
+ scan_disk_cache();recreate_index((time_t)999);assert(!index_progress&&submissions==before+2);
+ puts("production atomic scan admission: 50 competing entries, queued ownership, sync/async exclusion, submit failure/retry, cancellation passed (adapters, not I/O drain)");
+}
+'''
 with tempfile.TemporaryDirectory(prefix='kangle-scan-terminal-') as directory:
     path = pathlib.Path(directory)
-    for name, main in [('publication', tests), ('mid-scan', mid_tests), ('file-cancel', file_tests), ('normal', normal_tests), ('rebuild-cancel', rebuild_tests), ('time-window', time_window_tests)]:
+    for name, main in [('publication', tests), ('mid-scan', mid_tests), ('file-cancel', file_tests), ('normal', normal_tests), ('rebuild-cancel', rebuild_tests), ('time-window', time_window_tests), ('admission', admission_tests)]:
         cpp, binary = path / (name + '.cpp'), path / (name + '.exe')
         cpp.write_text('\n'.join((stub, result_enum, cache, scanner_stub, create,
-                                  file_stub, file_index, orphan_cleanup, loops, rebuild, thread, load_stub, load, main)), encoding='utf-8')
+                                  file_stub, file_index, orphan_cleanup, loops, rebuild, thread, scan, load_stub, load, main)), encoding='utf-8')
         subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-UNDEBUG', '-pthread', str(cpp), '-o', str(binary)], check=True, timeout=60)
         subprocess.run([str(binary)], check=True, timeout=30)
