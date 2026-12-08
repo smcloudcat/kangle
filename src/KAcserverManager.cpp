@@ -506,8 +506,8 @@ void KAcserverManager::apiList(KWStream& s, const KString& name) {
 		m_a = (*it).second;
 		s << "<tr bgcolor='white'><td>";
 		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/delapi?name=";
-		s << manage_url_component(m_a->name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
-		s << "[<a href='/apilist?action=edit&name=" << m_a->name << "'>" << LANG_EDIT << "</a>]";
+		s << KHtmlAttrValue(manage_url_component(m_a->name)) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE << "</a>]";
+		s << "[<a href='/apilist?action=edit&name=" << KHtmlAttrValue(m_a->name) << "'>" << LANG_EDIT << "</a>]";
 
 		s << "</td>";
 		s << "<td>" << m_a->name << "</td>";
@@ -592,14 +592,14 @@ void KAcserverManager::cmdList(KWStream& s, const KString& name) {
 			<< "'><td>";
 
 		s << "[<a href=\"javascript:if(confirm('really delete?')){ var f=document.createElement('form');f.method='post';f.action='/delcmd?name=";
-		s << manage_url_component(m_a->name) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE
+		s << KHtmlAttrValue(manage_url_component(m_a->name)) << "';document.body.appendChild(f);f.submit();}\">" << LANG_DELETE
 			<< "</a>]";
-		s << "[<a href='/extends?item=3&action=edit&name=" << m_a->name << "'>"
+		s << "[<a href='/extends?item=3&action=edit&name=" << KHtmlAttrValue(m_a->name) << "'>"
 			<< LANG_EDIT << "</a>]";
 
 		s << "</td>";
 		s << "<td>" << m_a->name << "</td>";
-		s << "<td><div title='" << m_a->cmd << "'>" << m_a->cmd.substr(0, 60) << "</div></td>";
+		s << "<td><div title='" << KHtmlAttrValue(m_a->cmd) << "'>" << KHtmlAttrValue(m_a->cmd.substr(0, 60)) << "</div></td>";
 		s << "<td>" << (m_a->type == WORK_TYPE_MP ? klang["mp"] : klang["sp"]);
 		if (m_a->type == WORK_TYPE_MP) {
 			s << "*" << m_a->worker;
@@ -641,11 +641,11 @@ void KAcserverManager::cmdList(KWStream& s, const KString& name) {
 	}
 	s << ">" << klang["sp"];
 	s << "<br>";
-	s << "<div id='mp' style='" << mp_display << "'>" << klang["process_count"] << "<input name='worker' value='" << (m_a ? m_a->worker : 4) << "' size=4>";
-	s << klang["error_count"] << "<input name='max_error_count' value='" << (m_a ? m_a->max_error_count : 0) << "' size=4></div>";
-	s << "<div id='sp' style='" << sp_display << "'>" << LANG_PORT << "<input name='port' value='" << (m_a ? m_a->port : 0) << "' size='6'>";
+	s << "<div id='mp' style='" << mp_display << "'>" << klang["process_count"] << "<input name='worker' value='" << KHtmlAttrValue((m_a ? m_a->worker : 4)) << "' size=4>";
+	s << klang["error_count"] << "<input name='max_error_count' value='" << KHtmlAttrValue((m_a ? m_a->max_error_count : 0)) << "' size=4></div>";
+	s << "<div id='sp' style='" << sp_display << "'>" << LANG_PORT << "<input name='port' value='" << KHtmlAttrValue((m_a ? m_a->port : 0)) << "' size='6'>";
 #ifndef _WIN32
-	s << klang["kill_sig"] << "<input name='sig' value='" << (m_a ? m_a->sig : SIGKILL) << "' size='4'>";
+	s << klang["kill_sig"] << "<input name='sig' value='" << KHtmlAttrValue((m_a ? m_a->sig : SIGKILL)) << "' size='4'>";
 #endif
 	s << "</div>";
 	//proto
@@ -680,7 +680,7 @@ void KAcserverManager::cmdList(KWStream& s, const KString& name) {
 	s << "<br>";
 	s << klang["lang_life_time"] << "<input name='life_time' size=5 value=" << (m_a ? m_a->life_time : 0) << ">";
 	s << klang["lang_life_time_notice"] << "<br>";
-	s << klang["idle_time"] << "<input name='idle_time' size=5 value='" << (m_a ? m_a->idleTime : 120) << "'><br>";
+	s << klang["idle_time"] << "<input name='idle_time' size=5 value='" << KHtmlAttrValue((m_a ? m_a->idleTime : 120)) << "'><br>";
 	s << "<input type='checkbox' name='chuser' value='0' ";
 	if (m_a && !m_a->chuser) {
 		s << "checked";
@@ -688,7 +688,7 @@ void KAcserverManager::cmdList(KWStream& s, const KString& name) {
 	s << ">" << klang["run_as_system"] << "<br>";
 	s << "param:<input name='param' value='";
 	if (m_a) {
-		s << m_a->getProcessManage()->param;
+		s << KHtmlAttrValue(m_a->getProcessManage()->param);
 	}
 	s << "'><br>";
 	//submit

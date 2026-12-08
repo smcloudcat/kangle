@@ -1,22 +1,44 @@
-"""Guard: get_html() must never write a configured value raw into an attribute.
+"""Guard: admin forms must never write a configured value raw into an attribute.
 
 get_html() builds the admin edit form, so its markup is live. A configured value
 placed inside a quoted attribute or a textarea must be escaped, otherwise a
 value such as dst="x' onfocus='alert(1)" closes the attribute and adds a new
 one: stored XSS in an administrator session, reachable from any config write.
 
-This is a static guard. It parses each get_html() body, tracks the HTML state
-across the literals the body emits, and fails when a value reaches an attribute
-or a textarea without going through KHtmlAttrValue.
+The legacy admin pages build their forms outside get_html(), so they are scanned
+too: KAccess::add_chain_form writes the table and file names into hidden inputs
+and KAcserverManager writes the server name, program file, command and
+environment into the access and command forms.
+
+This is a static guard. It parses each scanned body, tracks the HTML state across
+the literals the body emits, and fails when a value reaches an attribute or a
+textarea without going through KHtmlAttrValue.
 """
 import glob
 import io
 import re
 import sys
 
-GET_HTML = re.compile(r'get_html\s*\(\s*KWStream\s*&\s*\w+\s*\)\s*(?:override\s*)?(?:;|\{)')
+# get_html() plus the legacy form builders that interpolate configured values.
+TARGETS = [
+    r'get_html\s*\(\s*KWStream\s*&\s*\w+\s*\)\s*(?:override\s*)?(?:;|\{)',
+    r'add_chain_form\s*\([^)]*KWStream\s*&[^)]*\)\s*\{',
+    r'htmlRadioAction\s*\([^)]*KWStream\s*&[^)]*\)\s*\{',
+    r'apiList\s*\([^)]*KWStream\s*&[^)]*\)\s*\{',
+    r'cmdList\s*\([^)]*KWStream\s*&[^)]*\)\s*\{',
+    r'acList\s*\([^)]*KWStream\s*&[^)]*\)\s*\{',
+]
+TARGET_REGEXES = [re.compile(t) for t in TARGETS]
 CALL_WITH_STREAM = re.compile(r'^\s*(?:[A-Za-z_]\w*(?:->|\.))*[A-Za-z_]\w*\s*\([^;]*&?s\s*\)\s*;?\s*$')
 WRITE_TO_S = re.compile(r'^\s*s\s*\.\s*write_all\s*\(')
+
+
+def iter_bodies(src):
+    for pattern in TARGET_REGEXES:
+        for m in pattern.finditer(src):
+            if src[m.end() - 1] == ';':
+                continue
+            yield find_body(src, m)
 
 
 def find_body(src, m):
@@ -96,12 +118,39 @@ class HtmlState:
             i += 1
 
 
+def operand_of(text):
+    """Return the operand text, stopping at a statement end outside literals."""
+    i = 0
+    depth = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == '"' or c == "'":
+            q = c
+            i += 1
+            while i < n:
+                if text[i] == '\\':
+                    i += 2
+                    continue
+                if text[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c in '([{':
+            depth += 1
+        elif c in ')]}':
+            if depth:
+                depth -= 1
+        elif c == ';' and depth == 0:
+            return text[:i].strip()
+        i += 1
+    return text.strip()
+
+
 def scan(src, path):
     problems = []
-    for m in GET_HTML.finditer(src):
-        if src[m.end() - 1] == ';':
-            continue
-        bstart, bend = find_body(src, m)
+    for bstart, bend in iter_bodies(src):
         body = src[bstart:bend]
         line0 = src[:bstart].count('\n') + 1
         state = HtmlState()
@@ -116,7 +165,7 @@ def scan(src, path):
                 state.feed(lit.replace('\\"', '"'))
             if not stripped:
                 continue
-            operand = re.split(r'(?<![\w)\]])[;}]', stripped)[0].strip()
+            operand = operand_of(stripped)
             if not operand or literal_value(operand) is not None:
                 continue
             if operand.startswith('KHtmlAttrValue('):
@@ -154,7 +203,7 @@ def main():
     bodies = 0
     for path in sorted(files):
         src = io.open(path, encoding='utf-8', errors='replace', newline='').read()
-        bodies += len([m for m in GET_HTML.finditer(src) if src[m.end() - 1] != ';'])
+        bodies += len(list(iter_bodies(src)))
         problems += scan(src, path)
 
     checks = 0
@@ -174,7 +223,7 @@ def main():
         for p in problems[:25]:
             print('  ' + p)
         return 1
-    print('html attribute escape regression: PASS (%d get_html bodies scanned, %d wrapper checks)'
+    print('html attribute escape regression: PASS (%d admin form bodies scanned, %d wrapper checks)'
           % (bodies, checks))
     return 0
 
