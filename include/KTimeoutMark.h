@@ -1,5 +1,6 @@
 #ifndef KTIMEOUTMARK_H
 #define KTIMEOUTMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 class KTimeoutMark : public KMark
 {
@@ -27,7 +28,7 @@ public:
 		s << "timeout radio(0-255):<input name='v' value='";
 		KTimeoutMark *m = (KTimeoutMark *)this;
 		if (m) {
-			s << (int)m->v;
+			s << KHtmlAttrValue((int)m->v);
 		}
 		s << "'>";
 	}

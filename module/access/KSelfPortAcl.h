@@ -18,6 +18,7 @@
 #ifndef KSELFPORTACL_H_
 #define KSELFPORTACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -32,7 +33,11 @@ public:
 		s << "<input name=port value='";
 		KSelfPortAcl *urlAcl = (KSelfPortAcl *) (this);
 		if (urlAcl) {
-			urlAcl->get_display(s);
+			{
+				KStringBuf escaped_value;
+				urlAcl->get_display(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 	}

@@ -1,5 +1,6 @@
 #ifndef KHTTPONLYCOOKIEMARK_H
 #define KHTTPONLYCOOKIEMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "KHttpObject.h"
 #define HTTP_ONLY_STRING		"; HttpOnly"
@@ -70,7 +71,7 @@ public:
 		s << "Cookie regex:<input name='cookie' value='";
 		KCookieMark* m = (KCookieMark*)this;
 		if (m && m->cookie) {
-			s << m->cookie->getModel();
+			s << KHtmlAttrValue(m->cookie->getModel());
 		}
 		s << "'>";
 		s << "<input name='http_only' value='1' type='checkbox' ";

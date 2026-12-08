@@ -27,7 +27,7 @@ public:
 		s << "mark(0-255):<input name='v' value='";
 		KMarkMark *m = (KMarkMark *)this;
 		if (m) {
-			s << (int)m->v;
+			s << KHtmlAttrValue((int)m->v);
 		}
 		s << "'>";
 	}

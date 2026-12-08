@@ -1,3 +1,4 @@
+#include "KHtmlEscape.h"
 #include "KCloudIpAcl.h"
 #include "KSimulateRequest.h"
 #include "KTimer.h"
@@ -90,12 +91,12 @@ void KCloudIpAcl::get_html(KWStream& s) {
 	KCloudIpAcl *m = (KCloudIpAcl *)this;
 	s << "url:<input name='url' size=50 value='";
 	if (m){
-		s << m->url;
+		s << KHtmlAttrValue(m->url);
 	}
 	s << "'>";
 	s << "flush_time(second):<input name='flush_time' size=4 value='";
 	if (m) {
-		s << m->flush_time;
+		s << KHtmlAttrValue(m->flush_time);
 	}	
 	s << "'>";
 }

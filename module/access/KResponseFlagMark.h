@@ -17,6 +17,7 @@
  */
 #ifndef KRESPONSEFLAGMARK_H_
 #define KRESPONSEFLAGMARK_H_
+#include "KHtmlEscape.h"
 #include <string>
 #include <map>
 #include "KMark.h"
@@ -102,7 +103,11 @@ public:
 	}
 	void get_html(KWStream& s) override {
 		s << "<input type=text name=flagvalue value='";	
-		get_display(s);
+		{
+			KStringBuf escaped_value;
+			get_display(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 		s << "'>(available:compress, nocache, nodiskcache, identity_encoding)";
 	}
 	KMark * new_instance() override {

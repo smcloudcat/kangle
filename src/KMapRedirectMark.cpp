@@ -1,3 +1,4 @@
+#include "KHtmlEscape.h"
 #include "KMapRedirectMark.h"
 #include "KHttpRequest.h"
 #include "KRewriteMarkEx.h"
@@ -66,7 +67,11 @@ void KMapRedirectMark::get_html(KWStream &s)
 	s << "<textarea name='v' placeHolder='domain|code redirect'>";
 	KMapRedirectMark *mark = (KMapRedirectMark *)(this);
 	if (mark) {
-		mark->getValList(s);
+		{
+			KStringBuf escaped_value;
+			mark->getValList(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 	}
 	s << "</textarea>";
 }

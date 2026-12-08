@@ -20,6 +20,7 @@
  * See COPYING file for detail.
  */
 
+#include "KHtmlEscape.h"
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
@@ -268,11 +269,11 @@ void KAuthMark::get_html(KWStream &s) {
 	KAuthMark *acl = (KAuthMark *) this;
 	s << "file:<input name='file' value='";
 	if (acl) {
-		s << acl->file;
+		s << KHtmlAttrValue(acl->file);
 	}
 	s << "'>crypt type:<select name='crypt_type'>";
 	for (int i = 0; i < TOTAL_CRYPT_TYPE; i++) {
-		s << "<option value='" << buildCryptType(i) << "' ";
+		s << "<option value='" << KHtmlAttrValue(buildCryptType(i)) << "' ";
 		if (acl && i == acl->cryptType) {
 			s << "selected";
 		}
@@ -282,14 +283,14 @@ void KAuthMark::get_html(KWStream &s) {
 	s << "auth type:";
 	for (int i = 0; i < TOTAL_AUTH_TYPE; i++) {
 		s << "<input type=radio name='auth_type' value='"
-				<< KHttpAuth::buildType(i) << "' ";
+				<< KHtmlAttrValue(KHttpAuth::buildType(i)) << "' ";
 		if (auth_type == i) {
 			s << "checked";
 		}
 		s << ">" << KHttpAuth::buildType(i) << " ";
 	}
-	s << "<br>realm:<input name='realm' value='" << (realm?realm:PROGRAM_NAME) << "'>";
-	s << "<br>Require:<input name='require' value='" << getRequireUsers() << "'>";
+	s << "<br>realm:<input name='realm' value='" << KHtmlAttrValue((realm?realm:PROGRAM_NAME)) << "'>";
+	s << "<br>Require:<input name='require' value='" << KHtmlAttrValue(getRequireUsers()) << "'>";
 	s << "<br><input type='checkbox' name='file_sign' value='1' ";
 	if (acl && acl->file_sign) {
 		s << "checked";

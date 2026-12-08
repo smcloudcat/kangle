@@ -100,17 +100,17 @@ public:
 		KPathSignMark *m = (KPathSignMark *)this;
 		s << "sign:<input name='sign' value='";
 		if (m) {
-			s << m->sign;
+			s << KHtmlAttrValue(m->sign);
 		}
 		s << "'>";
 		s << "expire:<input name='expire' value='";
 		if (m) {
-			s << m->expire;
+			s << KHtmlAttrValue(m->expire);
 		}
 		s << "'>";
 		s << "key:<input name='key' value='";
 		if (m) {
-			s << m->key;
+			s << KHtmlAttrValue(m->key);
 		}
 		s << "'>";
 		s << "<input name='file' value='1' type='checkbox' ";

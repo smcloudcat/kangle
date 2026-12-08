@@ -17,6 +17,7 @@
  */
 #ifndef KSRCACL_H_
 #define KSRCACL_H_
+#include "KHtmlEscape.h"
 #include "KIpAclBase.h"
 
 class KSrcAcl : public KIpAclBase {
@@ -34,7 +35,11 @@ public:
 	}
 	void get_html(KWStream& s) override {
 		s << "<input name=ip value='";		
-		this->get_display(s);		
+		{
+			KStringBuf escaped_value;
+			this->get_display(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 		s << "'>(cidr format)";
 	}
 	KAcl *new_instance() override {

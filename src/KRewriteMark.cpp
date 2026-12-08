@@ -20,6 +20,7 @@
  * See COPYING file for detail.
  */
 
+#include "KHtmlEscape.h"
 #include <stdlib.h>
 #include <sstream>
 #include <vector>
@@ -48,21 +49,21 @@ void KRewriteMark::get_html(KWStream &s) {
 	KRewriteMark *mark = (KRewriteMark *) this;
 	s << "prefix:<input name='prefix' value='";
 	if(mark){
-		s << mark->prefix;
+		s << KHtmlAttrValue(mark->prefix);
 	}
 	s << "'><br>";
 	s << "path:<input name='path' value='";
 	if (mark) {
-		s << mark->rule.reg.getModel();
+		s << KHtmlAttrValue(mark->rule.reg.getModel());
 	}
 	s << "'><br>rewrite to:<input name='dst' value='";
 	if (mark && mark->rule.dst) {
-		s << mark->rule.dst;
+		s << KHtmlAttrValue(mark->rule.dst);
 	}
 	s << "'><br>";
 	s << "code:<input name='code' value='";
 	if (mark) {
-		s << mark->rule.code;
+		s << KHtmlAttrValue(mark->rule.code);
 	}
 	s << "'><br>";
 	s << "<input type=checkbox name='internal' value='1' ";

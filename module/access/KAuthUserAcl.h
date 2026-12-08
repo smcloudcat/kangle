@@ -18,6 +18,7 @@
 #ifndef KAUTHUSERACL_H_
 #define KAUTHUSERACL_H_
 
+#include "KHtmlEscape.h"
 #include "KMultiAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -75,7 +76,7 @@ public:
 		KRegAuthUserAcl *m = (KRegAuthUserAcl *)this;
 		s << "user regex:<input name='user' value='";
 		if (m) {
-			s << m->user.getModel();
+			s << KHtmlAttrValue(m->user.getModel());
 		}
 		s << "'>";
 	}

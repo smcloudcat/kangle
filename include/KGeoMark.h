@@ -1,5 +1,6 @@
 #ifndef KGEOMARK_H
 #define KGEOMARK_H
+#include "KHtmlEscape.h"
 #include <vector>
 #include "KMark.h"
 #include "KIpMap.h"
@@ -113,22 +114,22 @@ public:
 		KGeoMark *m = (KGeoMark *)this;
 		s << "name:<input name='name' value='";
 		if (m) {
-			s << m->name;
+			s << KHtmlAttrValue(m->name);
 		}
 		s << "'>";
 		s << "file:<input name='file' value='";
 		if (m) {
-			s << m->file;
+			s << KHtmlAttrValue(m->file);
 		}
 		s << "'>";
 		s << "url:<input name='url' value='";
 		if (m && m->url) {
-			s << m->url;
+			s << KHtmlAttrValue(m->url);
 		}
 		s << "'>";
 		s << "flush_time:<input name='flush_time' value='";
 		if (m) {
-			s << m->flush_time;
+			s << KHtmlAttrValue(m->flush_time);
 		}
 		s << "'>";
 	}

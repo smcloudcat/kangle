@@ -1,5 +1,6 @@
 #ifndef KREMOVEHEADERMARK_H
 #define KREMOVEHEADERMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "khttp.h"
 class KRemoveHeaderMark : public KMark
@@ -73,7 +74,7 @@ public:
 		s << "attr:<input name='attr' value='";
 		KRemoveHeaderMark* mark = (KRemoveHeaderMark*)(this);
 		if (mark) {
-			s << mark->attr.c_str();
+			s << KHtmlAttrValue(mark->attr.c_str());
 		}
 		s << "'>";
 		s << "val(regex):<input name='val' value='";
@@ -82,7 +83,7 @@ public:
 				s << "!";
 			}
 			if (mark->val) {
-				s << mark->val->getModel();
+				s << KHtmlAttrValue(mark->val->getModel());
 			}
 		}
 		s << "'>";

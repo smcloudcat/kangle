@@ -39,7 +39,7 @@ public:
 		KStatusCodeAcl *m = (KStatusCodeAcl *)this;
 		s << "code:<select name='op'>";
 		for(int i=0;i<3;i++){
-			s << "<option value='" << getMarkOp(i) << "' ";
+			s << "<option value='" << KHtmlAttrValue(getMarkOp(i)) << "' ";
 			if (m && m->op==i) {
 				s << "selected";
 			}
@@ -48,7 +48,7 @@ public:
 		s << "</select>\r\n";
 		s << " <input name=code value='";
 		if (m) {
-			s << (int)m->code;
+			s << KHtmlAttrValue((int)m->code);
 		}
 		s << "'>";
 	}

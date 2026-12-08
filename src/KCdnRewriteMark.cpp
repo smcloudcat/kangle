@@ -1,3 +1,4 @@
+#include "KHtmlEscape.h"
 #include "KCdnRewriteMark.h"
 #include "KCdnContainer.h"
 #include "KRewriteMarkEx.h"
@@ -49,10 +50,10 @@ KMark *KHostRewriteMark::new_instance()
 void KHostRewriteMark::get_html(KWStream &s)
 {
 	KHostRewriteMark *mark = static_cast<KHostRewriteMark *>(this);
-	s << "reg_host: <input name='reg_host' size=30 value='" << (mark?mark->regHost.getModel():"") << "'><br>";
-	s << "host: <input name='host' value='" << (mark?mark->host.c_str():"") << "'>";
-	s << "port: <input name='port' value='" << (mark?mark->port:80) << "' size=6><br>";
-	s << "life_time: <input name='life_time' size=5 value='" << (mark?mark->life_time:10) << "'>";
+	s << "reg_host: <input name='reg_host' size=30 value='" << KHtmlAttrValue((mark?mark->regHost.getModel():"")) << "'><br>";
+	s << "host: <input name='host' value='" << KHtmlAttrValue((mark?mark->host.c_str():"")) << "'>";
+	s << "port: <input name='port' value='" << KHtmlAttrValue((mark?mark->port:80)) << "' size=6><br>";
+	s << "life_time: <input name='life_time' size=5 value='" << KHtmlAttrValue((mark?mark->life_time:10)) << "'>";
 	s << "<input type=checkbox name='proxy' value='1' ";
 	if (mark  && mark->proxy) {
 		s << "checked";
@@ -129,13 +130,13 @@ const char *KHostMark::get_module() const
 void KHostMark::get_html(KWStream &s)
 {
 	KHostMark *mark = static_cast<KHostMark *>(this);
-	s << "host: <input name='host' value='" << (mark?mark->host.c_str():"") << "'>";
-	s << "port: <input name='port' value='" << (mark?mark->port:80);
+	s << "host: <input name='host' value='" << KHtmlAttrValue((mark?mark->host.c_str():"")) << "'>";
+	s << "port: <input name='port' value='" << KHtmlAttrValue((mark?mark->port:80));
 	if (ssl) {
 		s << "s";
 	}
 	s << "' size=6><br>";
-	s << "life_time: <input name='life_time' size=5 value='" << (mark?mark->life_time:10) << "'>";
+	s << "life_time: <input name='life_time' size=5 value='" << KHtmlAttrValue((mark?mark->life_time:10)) << "'>";
 	s << "<input type=checkbox name='proxy' value='1' ";
 	if (mark  && mark->proxy) {
 		s << "checked";

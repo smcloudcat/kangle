@@ -18,6 +18,7 @@
 #ifndef KMETHODACL_H_
 #define KMETHODACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -33,7 +34,11 @@ public:
 		s << "<input name=meth placeholder='GET,POST,PUT,...' value='";
 		KMethodAcl *urlAcl = (KMethodAcl *) (this);
 		if (urlAcl) {
-			urlAcl->get_display(s);
+			{
+				KStringBuf escaped_value;
+				urlAcl->get_display(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 	}

@@ -1,5 +1,6 @@
 #ifndef KMULTIINTACL_H
 #define KMULTIINTACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -19,14 +20,18 @@ public:
 		s << "<input name=v size=40 value='";
 		KMultiIntAcl *acl = (KMultiIntAcl *) (this);
 		if (acl) {
-			acl->getValList(s);
+			{
+				KStringBuf escaped_value;
+				acl->getValList(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";		
 		s << "split:<input name=split max=1 size=1 value='";
 		if (acl == NULL) {
 			s << "|";
 		} else {
-			s << acl->split;
+			s << KHtmlAttrValue(acl->split);
 		}
 		s << "'>";
 	}

@@ -25,6 +25,7 @@
 #define KGSPEEDLIMITMARK_H_
 #include<string>
 #include<map>
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "do_config.h"
 class KGSpeedLimitMark: public KMark {
@@ -51,7 +52,7 @@ public:
 		s << "limit:<input name=limit size=10 value='";
 		KGSpeedLimitMark *mark = (KGSpeedLimitMark *) (this);
 		if (mark) {
-			s << mark->gsl->getSpeedLimit();
+			s << KHtmlAttrValue(mark->gsl->getSpeedLimit());
 		}
 		s << "'>";
 	}

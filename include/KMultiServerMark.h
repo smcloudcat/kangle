@@ -1,5 +1,6 @@
 #ifndef KMULTISERVERMARK_H
 #define KMULTISERVERMARK_H
+#include "KHtmlEscape.h"
 #include "KMultiAcserver.h"
 #include "KMark.h"
 class KMultiServerMark : public KMark
@@ -47,7 +48,7 @@ public:
 		KMultiServerMark* m = static_cast<KMultiServerMark*>(this);
 		KMultiAcserver::baseHtml((m && m->brd) ? static_cast<KMultiAcserver*>(m->brd->rd) : NULL, s);
 		s << "nodes(host:port:lifeTime:weight,...):<br>";
-		s << "<input name='nodes' size=40 value='" << (m ? m->nodes : "") << "'/>";
+		s << "<input name='nodes' size=40 value='" << KHtmlAttrValue((m ? m->nodes : "")) << "'/>";
 	}
 	KMark* new_instance() override {
 		return new KMultiServerMark();

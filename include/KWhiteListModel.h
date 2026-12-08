@@ -1,5 +1,6 @@
 #ifndef KWHITELIST_ACL_H
 #define KWHITELIST_ACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KWhiteList.h"
 class KWhiteListAcl : public KAcl
@@ -37,7 +38,7 @@ public:
 	void get_html(KWStream& s) override {
 		s << "host:<input name='host' value='";	
 		if (host) {
-			s << host;
+			s << KHtmlAttrValue(host);
 		}		
 		s << "'>";
 		s << "<input type=checkbox name='flush' value=1 ";
@@ -97,7 +98,7 @@ public:
 	void get_html(KWStream& s) override {
 		s << "host:<input name='host' value='";
 		if (host) {
-			s << host;
+			s << KHtmlAttrValue(host);
 		}		
 		s << "'>";
 	}

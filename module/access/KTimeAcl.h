@@ -18,6 +18,7 @@
 #ifndef KTIMEACL_H_
 #define KTIMEACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -31,7 +32,7 @@ public:
 	}
 	void get_html(KWStream& s) override {
 		s << "<input name='time' value='";
-		s << ts;
+		s << KHtmlAttrValue(ts);
 		s << "'>";		
 	}
 	KAcl *new_instance() override {

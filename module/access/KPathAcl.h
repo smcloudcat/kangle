@@ -18,6 +18,7 @@
 #ifndef KPATHACL_H_
 #define KPATHACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -34,7 +35,11 @@ public:
 		s << "<input name=path value='";
 		KPathAcl *urlAcl = (KPathAcl *) (this);
 		if (urlAcl) {
-			urlAcl->getPath(s);
+			{
+				KStringBuf escaped_value;
+				urlAcl->getPath(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 		s << "<input name='raw' value='1' type='checkbox' ";

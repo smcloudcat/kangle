@@ -1,5 +1,6 @@
 #ifndef KIPRATEACL_H
 #define KIPRATEACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KTargetRate.h"
 class KIpRateAcl : public KAcl
@@ -47,12 +48,12 @@ public:
 		KIpRateAcl *m = (KIpRateAcl *)this;
 		s << "rate&gt;request:<input name='request' value='";
 		if(m){
-			s << m->request;
+			s << KHtmlAttrValue(m->request);
 		}
 		s << "'>";
 		s << "second:<input name='second' value='";
 		if(m){
-			s << m->second;
+			s << KHtmlAttrValue(m->second);
 		}
 		s << "'>";
 	}

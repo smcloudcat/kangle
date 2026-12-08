@@ -17,6 +17,7 @@
  */
 #ifndef KHEADERACL_H_
 #define KHEADERACL_H_
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -33,12 +34,12 @@ public:
 		s << "attr:<input name=header value='";
 		KHeaderAcl* urlAcl = (KHeaderAcl*)(this);
 		if (urlAcl) {
-			s << urlAcl->header;
+			s << KHtmlAttrValue(urlAcl->header);
 		}
 		s << "'>";
-		s << "val:<input name='" << khttpd::KXmlNodeBody::text_as_attribute_name << "' value = '";
+		s << "val:<input name='" << KHtmlAttrValue(khttpd::KXmlNodeBody::text_as_attribute_name) << "' value = '";
 		if (urlAcl) {
-			s << urlAcl->reg.getModel();
+			s << KHtmlAttrValue(urlAcl->reg.getModel());
 		}
 		s << "'>\n<input type=checkbox name='nc' value='1' ";
 		if (urlAcl == NULL || urlAcl->nc) {
@@ -94,7 +95,7 @@ public:
 		s << "name:<input name=name value='";
 		KHeaderMapAcl* urlAcl = (KHeaderMapAcl*)(this);
 		if (urlAcl) {
-			s << urlAcl->name;
+			s << KHtmlAttrValue(urlAcl->name);
 		}
 		s << "'>value:";
 		KMultiAcl::get_html(s);

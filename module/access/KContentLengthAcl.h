@@ -18,6 +18,7 @@
 #ifndef KCONTENTLENGTHACL_H_
 #define KCONTENTLENGTHACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 class KContentLengthAcl : public KAcl {
 public:
@@ -31,11 +32,11 @@ public:
 		s << "min:<input name=min value='";
 		KContentLengthAcl *acl=(KContentLengthAcl *)(this);
 		if (acl) {
-			s << get_size(acl->minlen);
+			s << KHtmlAttrValue(get_size(acl->minlen));
 		}
 		s << "'>,max:<input name=max value='";
 		if (acl) {
-			s << get_size(acl->maxlen);
+			s << KHtmlAttrValue(get_size(acl->maxlen));
 		}
 		s << "'>";
 	}

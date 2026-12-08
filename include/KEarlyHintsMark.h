@@ -1,5 +1,6 @@
 #ifndef KEARLYHINTSMARK_H
 #define KEARLYHINTSMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "KHttpRequest.h"
 
@@ -23,7 +24,7 @@ public:
 		s << "<select name='value'>";
 		const char* values[] = { "off", "on", "h2" };
 		for (unsigned i = 0; i < 3; ++i) {
-			s << "<option value='" << values[i] << "'" << (mode == i ? " selected" : "") << ">" << values[i] << "</option>";
+			s << "<option value='" << KHtmlAttrValue(values[i]) << "'" << (mode == i ? " selected" : "") << ">" << values[i] << "</option>";
 		}
 		s << "</select>";
 	}

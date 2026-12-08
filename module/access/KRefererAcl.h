@@ -1,5 +1,6 @@
 #ifndef KREFERERACL_H
 #define KREFERERACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KVirtualHostContainer.h"
 inline void referer_domain_iterator(void* arg, const char* domain, void* vh)
@@ -107,7 +108,11 @@ public:
 			s << "-|";
 		}
 		if (vhc) {
-			vhc->iterator(referer_domain_iterator, &s);
+			{
+				KStringBuf escaped_value;
+				vhc->iterator(referer_domain_iterator, &escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "' placeHolder='-|abc.com|*.abc.com'>";
 		s << "<label><input type='checkbox' name='referer' value='EqHost'";

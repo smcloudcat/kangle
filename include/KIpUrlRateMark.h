@@ -1,5 +1,6 @@
 #ifndef KIPURLRAGEMARK_H
 #define KIPURLRAGEMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "KTargetRate.h"
 #include "KIpList.h"
@@ -49,17 +50,17 @@ public:
 		KIpUrlRateMark *m = (KIpUrlRateMark *)this;
 		s << "rate&gt;request:<input name='request' size=4 value='";
 		if(m){
-			s << m->request;
+			s << KHtmlAttrValue(m->request);
 		}
 		s << "'>";
 		s << "second:<input name='second' size=4 value='";
 		if(m){
-			s << m->second;
+			s << KHtmlAttrValue(m->second);
 		}
 		s << "'>";
 		s << "block time(second):<input name='block_time' size=4 value='";
 		if(m){
-			s << m->block_time;
+			s << KHtmlAttrValue(m->block_time);
 		}
 		s << "'>";
 	}

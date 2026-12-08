@@ -1,3 +1,4 @@
+#include "KHtmlEscape.h"
 #include "KQueueMark.h"
 #ifdef ENABLE_REQUEST_QUEUE
 #include "KRequestQueue.h"
@@ -41,12 +42,12 @@ void KQueueMark::get_html(KWStream& s)
 	KQueueMark *mark = (KQueueMark *)(this);
 	s << "max_worker:<input name='max_worker' value='";
 	if (mark && mark->queue) {
-		s << mark->queue->getMaxWorker();
+		s << KHtmlAttrValue(mark->queue->getMaxWorker());
 	}
 	s << "'>";
 	s << "max_queue:<input name='max_queue' value='";
 	if (mark && mark->queue) {
-		s << mark->queue->getMaxQueue();
+		s << KHtmlAttrValue(mark->queue->getMaxQueue());
 	}
 	s << "'>\n";
 }
@@ -173,17 +174,21 @@ void KPerQueueMark::get_html(KWStream &s)
 	KPerQueueMark *mark = (KPerQueueMark *)(this);
 	s << "url:<input name='url' value='";
 	if (mark) {
-		mark->build_matcher(s);
+		{
+			KStringBuf escaped_value;
+			mark->build_matcher(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 	}
 	s << "'>";
 	s << "max_worker:<input name='max_worker' value='";
 	if (mark) {
-		s << mark->max_worker;
+		s << KHtmlAttrValue(mark->max_worker);
 	}
 	s << "'>";
 	s << "max_queue:<input name='max_queue' value='";
 	if (mark) {
-		s << mark->max_queue;
+		s << KHtmlAttrValue(mark->max_queue);
 	}
 	s << "'>\n";
 }

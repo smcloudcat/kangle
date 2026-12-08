@@ -1,5 +1,6 @@
 #ifndef KOBJFLAGACL_H
 #define KOBJFLAGACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 class KObjFlagAcl : public KAcl {
 public:
@@ -39,7 +40,11 @@ public:
 	}
 	void get_html(KWStream& s) override {
 		s << "<input type=text name=flag value='";
-		get_display(s);
+		{
+			KStringBuf escaped_value;
+			get_display(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 		s << "'>(available:nocache)";
 	}
 	KAcl *new_instance() override {

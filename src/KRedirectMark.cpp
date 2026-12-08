@@ -20,6 +20,7 @@
  * See COPYING file for detail.
  */
 
+#include "KHtmlEscape.h"
 #include <stdlib.h>
 #include <sstream>
 #include <vector>
@@ -66,12 +67,12 @@ void KRedirectMark::get_html(KWStream &s) {
 	KRedirectMark* mark = (KRedirectMark*)this;
 	s << "redirect url:<input name='dst' value='";
 	if (mark && mark->dst) {
-		s << mark->dst;
+		s << KHtmlAttrValue(mark->dst);
 	}
 	s << "'>\n";
 	s << "code:<input name='code' size='4' value='";
 	if (mark && mark->dst) {
-		s << mark->code;
+		s << KHtmlAttrValue(mark->code);
 	}
 	s << "'>\n";
 	s << "<input type=checkbox name='internal' value='1' ";

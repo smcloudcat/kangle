@@ -18,6 +18,7 @@
 #ifndef KREGPATHACL_H_
 #define KREGPATHACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -34,7 +35,7 @@ public:
 		s << "<input name=path value='";
 		KRegPathAcl *urlAcl = (KRegPathAcl *) (this);
 		if (urlAcl) {
-			s << urlAcl->path.getModel();
+			s << KHtmlAttrValue(urlAcl->path.getModel());
 		}
 		s << "'>";
 		s << "<input name='raw' value='1' type='checkbox' ";
@@ -103,7 +104,7 @@ public:
 		s << "<input name='param' value='";
 		KRegParamAcl *urlAcl = (KRegParamAcl *) (this);
 		if (urlAcl) {
-			s << urlAcl->path.getModel();
+			s << KHtmlAttrValue(urlAcl->path.getModel());
 		}
 		s << "'>";
 		s << "<input name='raw' value='1' type='checkbox' ";

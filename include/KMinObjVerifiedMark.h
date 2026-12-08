@@ -1,5 +1,6 @@
 #ifndef KMINOBJVERIFIEDMARK_H
 #define KMINOBJVERIFIEDMARK_H
+#include "KHtmlEscape.h"
 #include "time_utils.h"
 class KMinObjVerifiedMark : public KMark
 {
@@ -34,7 +35,7 @@ public:
 		s << "min_obj_verified:<input name='v' value='";
 		KMinObjVerifiedMark *m = (KMinObjVerifiedMark *)this;
 		if (m) {
-			s << (INT64)(m->v);
+			s << KHtmlAttrValue((INT64)(m->v));
 		}
 		s << "'>";
 		s << "<input type='checkbox' name='hard' value='1' ";

@@ -1,5 +1,6 @@
 #ifndef KADDHEADERMARK_H
 #define KADDHEADERMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "KRewriteMarkEx.h"
 class KAddHeaderMark: public KMark
@@ -52,12 +53,12 @@ public:
 	{
 		s << "attr:<input name='attr' value='";
 		if (attr) {
-			s << attr;
+			s << KHtmlAttrValue(attr);
 		}
 		s << "'>";
 		s << "val:<input name=val value='";
 		if (val) {
-			s << val;
+			s << KHtmlAttrValue(val);
 		}
 		s << "'>\n";
 	}
@@ -139,12 +140,12 @@ public:
 		s << "attr:<input name='attr' value='";
 		KAddResponseHeaderMark *mark = (KAddResponseHeaderMark *)(this);
 		if (mark && mark->attr) {
-			s << mark->attr;
+			s << KHtmlAttrValue(mark->attr);
 		}
 		s << "'>";
 		s << "val:<input name=val value='";
 		if (mark && mark->val) {
-			s << mark->val;
+			s << KHtmlAttrValue(mark->val);
 		}
 		s << "'>\n";
 	}

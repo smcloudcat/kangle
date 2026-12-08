@@ -88,7 +88,11 @@ public:
 		s << "map(host:port=alias|...)<input size=40 name='map' value='";
 		KHostAliasMark *m = (KHostAliasMark *)this;
 		if (m) {
-			m->getMap(s);
+			{
+				KStringBuf escaped_value;
+				m->getMap(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 	}

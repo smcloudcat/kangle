@@ -18,6 +18,7 @@
 #ifndef KREGFILEACL_H_
 #define KREGFILEACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -33,7 +34,11 @@ public:
 		s << "<input name='file' value='";
 		KRegFileAcl *urlAcl = (KRegFileAcl *) (this);
 		if (urlAcl) {
-			urlAcl->get_display(s);
+			{
+				KStringBuf escaped_value;
+				urlAcl->get_display(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 		s << "<input name='nc' value='1' type='checkbox' ";
@@ -86,7 +91,11 @@ public:
 	}
 	void get_html(KWStream& s) override {
 		s << "<input name='filename' value='";
-		get_display(s);
+		{
+			KStringBuf escaped_value;
+			get_display(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 		s << "'>";
 		s << "<input name='nc' value='1' type='checkbox' ";
 		if (nc) {

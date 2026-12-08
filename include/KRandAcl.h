@@ -1,5 +1,6 @@
 #ifndef KRANDACL_H
 #define KRANDACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 class KRandAcl : public KAcl
 {
@@ -16,7 +17,11 @@ public:
 		s << "<input name='rand' value='";
 		KRandAcl *urlAcl = (KRandAcl *) (this);
 		if (urlAcl) {
-			urlAcl->get_display(s);
+			{
+				KStringBuf escaped_value;
+				urlAcl->get_display(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 	}

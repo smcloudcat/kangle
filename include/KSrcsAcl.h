@@ -1,5 +1,6 @@
 #ifndef KSRCSACL_H
 #define KSRCSACL_H
+#include "KHtmlEscape.h"
 #include "KMultiAcl.h"
 #include "KXml.h"
 #include "utils.h"
@@ -24,14 +25,18 @@ public:
 		s << "<input placeholder='format: 127.0.0.1|127.0.0.0/24|127.0.0.1-127.0.0.255' name=v size=50 value='";
 		KSrcsAcl *acl = (KSrcsAcl *)(this);
 		if (acl) {
-			acl->getValList(s);
+			{
+				KStringBuf escaped_value;
+				acl->getValList(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";		
 		s << "split:<input name=split max=1 size=1 value='";
 		if (acl == NULL) {
 			s << "|";
 		} else {
-			s << acl->split;
+			s << KHtmlAttrValue(acl->split);
 		}
 		s << "'>";
 	}

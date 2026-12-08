@@ -17,6 +17,7 @@
  */
 #ifndef KCACHECONTROLMARK_H_
 #define KCACHECONTROLMARK_H_
+#include "KHtmlEscape.h"
 #include <string>
 #include <map>
 #include "KMark.h"
@@ -78,7 +79,7 @@ public:
 		KCacheControlMark *mark = (KCacheControlMark *) this;
 		s << "max_age: <input type=text name=max_age size=6 value='";
 		if (mark) {
-			s << mark->max_age;
+			s << KHtmlAttrValue(mark->max_age);
 		}
 		s << "'><input type=checkbox name='static' value='1' ";
 		if(mark && mark->static_flag){

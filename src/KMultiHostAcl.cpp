@@ -20,6 +20,7 @@
  * See COPYING file for detail.
  */
 
+#include "KHtmlEscape.h"
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
@@ -140,7 +141,7 @@ void KMultiHostAcl::get_html(KWStream &s) {
 	KMultiHostAcl *acl = (KMultiHostAcl *) this;
 	s << "file: <input name='file' value='";
 	if (acl) {
-		s << acl->file;
+		s << KHtmlAttrValue(acl->file);
 	}
 	s << "'>(one line one host)";
 }

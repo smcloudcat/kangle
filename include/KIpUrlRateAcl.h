@@ -1,5 +1,6 @@
 #ifndef KIPURLRAGEACL_H
 #define KIPURLRAGEACL_H
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KTargetRate.h"
 //{{ent
@@ -35,12 +36,12 @@ public:
 		KIpUrlRateAcl *m = (KIpUrlRateAcl *)this;
 		s << "rate&gt;request:<input name='request' size=4 value='";
 		if (m) {
-			s << m->request;
+			s << KHtmlAttrValue(m->request);
 		}
 		s << "'>";
 		s << "second:<input name='second' size=4 value='";
 		if (m) {
-			s << m->second;
+			s << KHtmlAttrValue(m->second);
 		}		
 		s << "'>";
 	}

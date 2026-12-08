@@ -37,7 +37,7 @@ public:
 		KMarkAcl *m = (KMarkAcl *)this;
 		s << "mark:<select name='op'>";
 		for(int i=0;i<3;i++){
-			s << "<option value='" << getMarkOp(i) << "' ";
+			s << "<option value='" << KHtmlAttrValue(getMarkOp(i)) << "' ";
 			if (m && m->op==i) {
 				s << "selected";
 			}
@@ -46,7 +46,7 @@ public:
 		s << "</select>\r\n";
 		s << " <input name=v value='";
 		if (m) {
-			s << (int)m->mark;
+			s << KHtmlAttrValue((int)m->mark);
 		}
 		s << "'>";
 	}

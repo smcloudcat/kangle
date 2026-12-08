@@ -18,6 +18,7 @@
 #ifndef KDSTPORTACL_H_
 #define KDSTPORTACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -30,7 +31,11 @@ public:
 	}
 	void get_html(KWStream& s) override {
 		s << "<input name=port value='";		
-		get_display(s);
+		{
+			KStringBuf escaped_value;
+			get_display(escaped_value);
+			s << KHtmlAttrValue(escaped_value.str());
+		}
 		s << "'>";
 	}
 	KAcl *new_instance() override {

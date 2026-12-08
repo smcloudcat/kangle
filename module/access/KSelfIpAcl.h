@@ -17,6 +17,7 @@
  */
 #ifndef KSELFIPACL_H_
 #define KSELFIPACL_H_
+#include "KHtmlEscape.h"
 #include "KIpAclBase.h"
 
 class KSelfIpAcl : public KIpAclBase {
@@ -38,7 +39,11 @@ public:
 		s << "<input name=ip value='";
 		KSelfIpAcl *acl2=static_cast<KSelfIpAcl *>(this);
 		if (acl2) {
-			acl2->get_display(s);
+			{
+				KStringBuf escaped_value;
+				acl2->get_display(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>(cidr format)";
 	}

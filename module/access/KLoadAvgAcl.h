@@ -18,6 +18,7 @@
 #ifndef KLOADAVGACL_H_
 #define KLOADAVGACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 class KLoadAvgAcl : public KAcl {
 public:
@@ -32,7 +33,7 @@ public:
 		s << "&gt;<input name=maxavg value='";
 		KLoadAvgAcl *acl=(KLoadAvgAcl *)(this);
 		if (acl) {
-			s << acl->maxavg;
+			s << KHtmlAttrValue(acl->maxavg);
 		}
 		s << "'>";
 	}

@@ -1,3 +1,4 @@
+#include "KHtmlEscape.h"
 #include "KContentFilterMarks.h"
 
 #include <algorithm>
@@ -552,13 +553,13 @@ void KReplaceContentMark::get_display(KWStream& s) {
 }
 
 void KReplaceContentMark::get_html(KWStream& s) {
-	s << "content(regex):<textarea name='content' rows=1>" << content_text
+	s << "content(regex):<textarea name='content' rows=1>" << KHtmlAttrValue(content_text)
 	  << "</textarea><input type=checkbox name='nc' value='1' "
 	  << (nc ? "checked" : "") << ">nc replace:<textarea name='replace' rows=1>"
-	  << replace_text << "</textarea><br>charset:<input name='charset' value='"
-	  << charset << "'> buffer:<input name='buffer' size=6 value='" << buffer
-	  << "'> acl:<input name='mark_acl' size=4 value='" << mark_acl
-	  << "'> mark:<input name='mark_mark' size=4 value='" << mark_mark
+	  << KHtmlAttrValue(replace_text) << "</textarea><br>charset:<input name='charset' value='"
+	  << KHtmlAttrValue(charset) << "'> buffer:<input name='buffer' size=6 value='" << KHtmlAttrValue(buffer)
+	  << "'> acl:<input name='mark_acl' size=4 value='" << KHtmlAttrValue(mark_acl)
+	  << "'> mark:<input name='mark_mark' size=4 value='" << KHtmlAttrValue(mark_mark)
 	  << "'><input type=checkbox name='replaced_stop' value='1' "
 	  << (replaced_stop ? "checked" : "") << ">replaced_stop";
 }
@@ -646,9 +647,9 @@ void KRegContentMark::get_display(KWStream& s) {
 }
 
 void KRegContentMark::get_html(KWStream& s) {
-	s << "content:<input type=text size=80 name='content' value='" << expression
-	  << "'><br>charset:<input type=text size=10 name='charset' value='" << charset
-	  << "'> buffer:<input type=text size=8 name='buffer' value='" << buffer << "'>";
+	s << "content:<input type=text size=80 name='content' value='" << KHtmlAttrValue(expression)
+	  << "'><br>charset:<input type=text size=10 name='charset' value='" << KHtmlAttrValue(charset)
+	  << "'> buffer:<input type=text size=8 name='buffer' value='" << KHtmlAttrValue(buffer) << "'>";
 }
 
 void KRegContentMark::parse_config(const khttpd::KXmlNodeBody* xml) {
@@ -706,9 +707,9 @@ void KReplaceUrlMark::get_display(KWStream& s) {
 }
 
 void KReplaceUrlMark::get_html(KWStream& s) {
-	s << "src:<input name='src' value='" << src_text
+	s << "src:<input name='src' value='" << KHtmlAttrValue(src_text)
 	  << "'><input type=checkbox name='nc' value='1' " << (nc ? "checked" : "")
-	  << ">no case<br>dst:<input name='dst' value='" << dst
+	  << ">no case<br>dst:<input name='dst' value='" << KHtmlAttrValue(dst)
 	  << "'><input type=checkbox name='location' value='1' "
 	  << (location ? "checked" : "") << ">location";
 }
@@ -755,7 +756,11 @@ void KFixHeaderMark::get_display(KWStream& s) {
 
 void KFixHeaderMark::get_html(KWStream& s) {
 	s << "header(URL encoded):<textarea name='header' rows=1>";
-	get_display(s);
+	{
+		KStringBuf escaped_value;
+		get_display(escaped_value);
+		s << KHtmlAttrValue(escaped_value.str());
+	}
 	s << "</textarea>";
 }
 

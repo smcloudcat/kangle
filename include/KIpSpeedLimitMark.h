@@ -1,5 +1,6 @@
 #ifndef KIPSPEEDLIMITMARK_H
 #define KIPSPEEDLIMITMARK_H
+#include "KHtmlEscape.h"
 #include <map>
 #include "KMark.h"
 #include "KSpeedLimit.h"
@@ -73,7 +74,7 @@ public:
 		KIpSpeedLimitMark *m = (KIpSpeedLimitMark *)this;
 		s << "speed_limit:<input name='speed_limit' value='";
 		if (m) {
-			s << get_size(m->speed_limit);
+			s << KHtmlAttrValue(get_size(m->speed_limit));
 		}
 		s << "'> / second";
 	}

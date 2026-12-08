@@ -1,6 +1,7 @@
 #ifndef KGUESTCACHEMARK_H
 #define KGUESTCACHEMARK_H
 
+#include "KHtmlEscape.h"
 #include <climits>
 
 #include "KHttpObject.h"
@@ -56,7 +57,7 @@ public:
 	}
 
 	void get_html(KWStream& s) override {
-		s << "max_age:<input type=text name=max_age size=6 value='" << max_age
+		s << "max_age:<input type=text name=max_age size=6 value='" << KHtmlAttrValue(max_age)
 		  << "'><input type=checkbox name=last_modified value='1' "
 		  << (last_modified ? "checked" : "") << ">last_modified"
 		  << "<input type=checkbox name=soft value='1' " << (soft ? "checked" : "")

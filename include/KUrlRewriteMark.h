@@ -1,5 +1,6 @@
 #ifndef KURLREWRITEMARK_H
 #define KURLREWRITEMARK_H
+#include "KHtmlEscape.h"
 #include "KBufferFetchObject.h"
 class KUrlRewriteMark : public KMark
 {
@@ -53,18 +54,18 @@ public:
 		KUrlRewriteMark *m = (KUrlRewriteMark *)this;
 		s << "url:<input name='url' size=32 value='";
 		if (m) {
-			s << m->url.getModel();
+			s << KHtmlAttrValue(m->url.getModel());
 		}
 		s << "'>,dst:<input name='dst' size=32 value='";
 		if (m) {
-			s << m->dst;
+			s << KHtmlAttrValue(m->dst);
 		}
 		s << "'>";
 		s << "code<input name='code' size=4 value='";
 		if (m) {
-			s << m->code;
+			s << KHtmlAttrValue(m->code);
 		} else {
-			s << 0;
+			s << KHtmlAttrValue(0);
 		}
 		s << "'>";
 		s << "<input type=checkbox name='nc' value='1' ";

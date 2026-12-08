@@ -1,6 +1,7 @@
 #ifndef KURLRANGEMARK_H
 #define KURLRANGEMARK_H
 
+#include "KHtmlEscape.h"
 #include <cerrno>
 #include <cstdlib>
 
@@ -59,8 +60,8 @@ public:
 	}
 
 	void get_html(KWStream& s) override {
-		s << "range_from:<input name='range_from' value='" << range_from_text
-		  << "'> range_to:<input name='range_to' value='" << range_to_text << "'>";
+		s << "range_from:<input name='range_from' value='" << KHtmlAttrValue(range_from_text)
+		  << "'> range_to:<input name='range_to' value='" << KHtmlAttrValue(range_to_text) << "'>";
 	}
 
 	void parse_config(const khttpd::KXmlNodeBody* xml) override {

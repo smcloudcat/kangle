@@ -1,5 +1,6 @@
 #ifndef KBLACKLISTMARK_H
 #define KBLACKLISTMARK_H
+#include "KHtmlEscape.h"
 #include "KWhiteList.h"
 #ifdef ENABLE_BLACK_LIST
 class KBlackListMark : public KMark
@@ -102,9 +103,9 @@ public:
 		if (!isGlobal) {
 			s << "block time(seconds):<input type=text name='time_out' value='";
 			if (m_chain) {
-				s << m_chain->time_out;
+				s << KHtmlAttrValue(m_chain->time_out);
 			} else {
-				s << 1800;
+				s << KHtmlAttrValue(1800);
 			}
 			s << "'>";
 		}

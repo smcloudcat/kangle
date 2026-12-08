@@ -1,5 +1,6 @@
 #ifndef KPORTMAPMARK_H
 #define KPORTMAPMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "KLineFile.h"
 #include "KHttpRequest.h"
@@ -59,7 +60,7 @@ public:
 		s << "host:<input name='host' value='";
 		KPortMapMark *m = (KPortMapMark *)this;
 		if (m) {
-			s << m->host;
+			s << KHtmlAttrValue(m->host);
 		}
 		s << "'> port:<input name='port' size=4' value='";
 		if (m) {

@@ -1,6 +1,7 @@
 #ifndef KRESPONSESTATUSCODEMARK_H
 #define KRESPONSESTATUSCODEMARK_H
 
+#include "KHtmlEscape.h"
 #include "KHttpObject.h"
 #include "KMark.h"
 
@@ -24,7 +25,7 @@ public:
 
 	void get_display(KWStream& s) override { s << code; }
 	void get_html(KWStream& s) override {
-		s << "HTTP status code (200-599): <input name='code' value='" << code << "'>";
+		s << "HTTP status code (200-599): <input name='code' value='" << KHtmlAttrValue(code) << "'>";
 	}
 	void parse_config(const khttpd::KXmlNodeBody* xml) override {
 		int value = xml->attr().get_int("code", 403);

@@ -1,5 +1,6 @@
 #ifndef KREPLACEHEADERMARK_H
 #define KREPLACEHEADERMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "KReg.h"
 #define MAX_OVECTOR 300
@@ -92,17 +93,17 @@ public:
 		s << "attr:<input name='attr' value='";
 		KReplaceHeaderMark* mark = (KReplaceHeaderMark*)(this);
 		if (mark) {
-			s << mark->attr;
+			s << KHtmlAttrValue(mark->attr);
 		}
 		s << "'>";
 		s << "val(regex):<textarea name='val' rows=1>";
 		if (mark) {
-			s << mark->val.getModel();
+			s << KHtmlAttrValue(mark->val.getModel());
 		}
 		s << "</textarea>";
 		s << "replace:<textarea name='replace' rows=1>";
 		if (mark) {
-			s << mark->replace;
+			s << KHtmlAttrValue(mark->replace);
 		}
 		s << "</textarea>";
 	}

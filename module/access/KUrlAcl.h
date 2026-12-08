@@ -18,6 +18,7 @@
 #ifndef KURLACL_H_
 #define KURLACL_H_
 
+#include "KHtmlEscape.h"
 #include "KAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -33,7 +34,7 @@ public:
 		s << "<input name=url value='";
 		KUrlAcl *urlAcl=(KUrlAcl *)(this);
 		if (urlAcl) {
-			s << urlAcl->reg.getModel();
+			s << KHtmlAttrValue(urlAcl->reg.getModel());
 		}
 		s << "'>";
 		

@@ -87,7 +87,7 @@ public:
 			if (m->revert) {
 				s << "!";
 			}
-			s << params.getModel();
+			s << KHtmlAttrValue(params.getModel());
 		}
 		s << "'>";
 		s << "<input type=checkbox name='raw' value='1' ";

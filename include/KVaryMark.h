@@ -42,7 +42,7 @@ public:
 	void get_html(KWStream& s) override {
 		s << "header:<input name='header' value='";
 		if (header) {
-			s << header;
+			s << KHtmlAttrValue(header);
 		}
 		s << "'>";
 	}

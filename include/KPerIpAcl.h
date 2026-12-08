@@ -20,6 +20,7 @@
 #include<string>
 #include<map>
 #include<set>
+#include "KHtmlEscape.h"
 #include "ksocket.h"
 #include "KAcl.h"
 #include "KXml.h"
@@ -87,7 +88,7 @@ public:
 	}
 	void get_html(KWStream &s) override {
 		KPerIpAcl *mark = (KPerIpAcl *) (this);
-		s << "><input type=text name=max value='" << (mark ? mark->max_per_ip : 0) << "'>";
+		s << "><input type=text name=max value='" << KHtmlAttrValue((mark ? mark->max_per_ip : 0)) << "'>";
 	}
 	void callBack(KPerIpCallBackData *data);
 	KAcl *new_instance() override {

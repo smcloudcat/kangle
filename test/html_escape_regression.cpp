@@ -66,6 +66,52 @@ int main() {
 		return 1;
 	}
 	++checks;
+	// The attribute wrapper must escape the same five characters, so a value
+	// cannot close the attribute it is written into, and must keep the exact
+	// textual form the raw stream used to produce for non-string values.
+	struct {
+		const char* input;
+		const char* want;
+		const char* label;
+	} attr_cases[] = {
+		{ "x' onfocus='alert(1)", "x&#39; onfocus=&#39;alert(1)", "single quote cannot close the attribute" },
+		{ "x\" onfocus=\"alert(1)", "x&quot; onfocus=&quot;alert(1)", "double quote cannot close the attribute" },
+		{ "</textarea><script>alert(1)</script>", "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;", "textarea cannot be closed" },
+		{ "plain", "plain", "plain value is unchanged" },
+		{ "", "", "empty value stays empty" },
+	};
+	for (auto& c : attr_cases) {
+		KStringBuf out;
+		out << KHtmlAttrValue(c.input);
+		if (contents(out) != c.want) {
+			printf("FAIL: %s\n  input=[%s]\n  want =[%s]\n  got  =[%s]\n",
+				c.label, c.input, c.want, contents(out).c_str());
+			return 1;
+		}
+		++checks;
+	}
+	// Numbers keep the formatting the raw stream used, so escaping changes
+	// nothing for them.
+	{
+		KStringBuf out;
+		out << KHtmlAttrValue(1800) << "|" << KHtmlAttrValue(-7);
+		if (contents(out) != "1800|-7") {
+			printf("FAIL: numeric attribute value changed, got [%s]\n", contents(out).c_str());
+			return 1;
+		}
+		++checks;
+	}
+	// A std::string value is accepted directly.
+	{
+		std::string value("a'b");
+		KStringBuf out;
+		out << KHtmlAttrValue(value);
+		if (contents(out) != "a&#39;b") {
+			printf("FAIL: std::string attribute value not escaped, got [%s]\n", contents(out).c_str());
+			return 1;
+		}
+		++checks;
+	}
 	printf("PASS: %d KHtmlEscape checks\n", checks);
 	return 0;
 }

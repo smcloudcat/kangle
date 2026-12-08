@@ -18,6 +18,7 @@
 #ifndef KHOSTACL_H_
 #define KHOSTACL_H_
 
+#include "KHtmlEscape.h"
 #include "KMultiAcl.h"
 #include "KReg.h"
 #include "KXml.h"
@@ -76,7 +77,11 @@ public:
 		s << "<input name=v size=40 placeholder='abc.com|*.abc.com' value='";
 		KWideHostAcl *acl = (KWideHostAcl *) (this);
 		if (acl) {
-			acl->getValList(s);
+			{
+				KStringBuf escaped_value;
+				acl->getValList(escaped_value);
+				s << KHtmlAttrValue(escaped_value.str());
+			}
 		}
 		s << "'>";
 	}

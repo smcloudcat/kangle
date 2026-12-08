@@ -1,5 +1,6 @@
 #ifndef KREPLACEIPMARK_H
 #define KREPLACEIPMARK_H
+#include "KHtmlEscape.h"
 #include "KMark.h"
 #include "kmd5.h"
 
@@ -96,14 +97,14 @@ public:
 		s << "header:<input name='header' value='";
 		KReplaceIPMark *m = (KReplaceIPMark *)this;
 		if (m) {
-			s << m->header;
+			s << KHtmlAttrValue(m->header);
 		} else {
 			s << "X-Real-Ip";
 		}
 		s << "'>";
 		s << "val(regex):<input name='val' value='";
 		if (m && m->val) {
-			s << m->val->getModel();
+			s << KHtmlAttrValue(m->val->getModel());
 		}
 		s << "'>";
 	}
@@ -250,7 +251,11 @@ public:
 		if (m) {
 			for (int i = 0; i < 2; i++) {
 				if (m->upstream_sign[i].data) {
-					s.write_all(m->upstream_sign[i].data, m->upstream_sign[i].len);
+					{
+						KStringBuf escaped_value;
+						escaped_value.write_all(m->upstream_sign[i].data, m->upstream_sign[i].len);
+						s << KHtmlAttrValue(escaped_value.str());
+					}
 					if (i == 0) {
 						s << "|";
 					}
