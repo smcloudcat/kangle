@@ -246,6 +246,13 @@ void checkMemoryLeak() {
 }
 int shutdown_fiber(void* arg, int got) {
 	quit_program_flag = PROGRAM_QUIT_IMMEDIATE;
+#ifdef ENABLE_DISK_CACHE
+	/* kconfig::shutdown() below tears the config tree down, and the cache event
+	 * remove branch resets conf.disk_cache to 0. Capture the intent first, or
+	 * the terminal index close never runs on a normal exit and every restart
+	 * finds the index dirty. */
+	const bool disk_cache_configured = conf.disk_cache > 0;
+#endif
 	//dso_shutdown_callback();
 #ifdef ENABLE_VH_RUN_AS
 	/* Stop every php-cgi and other child before the config is cleared:
@@ -259,13 +266,22 @@ int shutdown_fiber(void* arg, int got) {
 	conf.gvm->shutdown();
 	conf.default_cache = 0;
 #ifdef ENABLE_DISK_CACHE
-	if (conf.disk_cache > 0) {
-		saveCacheIndex(true); // terminal close, not a proven clean shutdown
+	if (disk_cache_configured) {
+		// Admission is already closed by stop_disk(). Wait for the cache-file
+		// producers and the directory scanner that entered before it, so the
+		// clean marker cannot cover a later write, unlink or index row. A
+		// timeout falls back to a dirty close; never certify an undrained state.
+		const int drain_timeout_msec = 30000;
+		bool drained = wait_disk_drain(drain_timeout_msec);
+		saveCacheIndex(true, drained);
+		if (!drained) {
+			klog(KLOG_ERR, "disk cache producers not drained; index closed dirty; offline verified rebuild required\n");
+		}
 		// dci is process-lifetime state. Requests, GC, scanners and queued
 		// callbacks can still hold its raw pointer here, even when save returns
 		// early after an index failure. Closing its queue is not a producer
 		// barrier, so deleting (or clearing) it here races those users. Keep the
-		// terminal owner alive until process exit; do not certify clean below.
+		// terminal owner alive until process exit.
 	}
 #endif
 #ifdef ENABLE_VH_RUN_AS

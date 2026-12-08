@@ -292,6 +292,23 @@ public:
 		disk_shutdown.store(disk_terminal);
 		cacheLock.Unlock();
 	}
+	/* Disk cache file I/O admission. A producer enters before it can create,
+	 * truncate, write or unlink a cache file, and leaves only after the file
+	 * mutation and its index submission are complete. A clean index marker may
+	 * be published only when this reaches zero after admission was stopped, so
+	 * the marker can never cover a later writer, unlink or index row. */
+	void disk_io_enter()
+	{
+		disk_io_count.fetch_add(1, std::memory_order_acq_rel);
+	}
+	void disk_io_leave()
+	{
+		disk_io_count.fetch_sub(1, std::memory_order_acq_rel);
+	}
+	bool is_disk_io_idle() const
+	{
+		return disk_io_count.load(std::memory_order_acquire) == 0;
+	}
 	// A scanner owns admission for its whole lifetime. A rescan requested while
 	// it runs must restart that scan from the first directory; otherwise the
 	// scanner's next checkpoint silently overwrites the reset cursors. This flag
@@ -365,6 +382,7 @@ private:
 	enum { disk_enabled = 0, disk_disabled = 1, disk_terminal = 2 };
 	std::atomic<int> disk_shutdown;
 	std::atomic<bool> scan_restart;
+	std::atomic<int> disk_io_count;
 	int count;
 	int mem_count;
 	int disk_count;

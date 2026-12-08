@@ -44,7 +44,11 @@
 
 // Online flush by default; terminal close retains the dirty marker.
 // Neither operation is a disk-writer/scanner drain barrier.
-bool saveCacheIndex(bool close_index = false);
+bool saveCacheIndex(bool close_index = false, bool clean_shutdown = false);
+// Wait for admitted disk cache files I/O and the directory scanner to finish.
+// Admission must already be terminal (stop_disk). Returns false on timeout, so
+// the caller must fall back to a dirty close rather than claim a clean one.
+bool wait_disk_drain(int timeout_msec);
 void init_cache();
 void release_obj(KHttpObject *obj);
 void dead_all_obj();

@@ -133,6 +133,17 @@ enum cor_result
 bool obj_can_disk_cache(KHttpRequest *rq, KHttpObject *obj);
 cor_result create_http_object(KHttpObject *obj,const char *url, uint32_t flag_encoding,const char *verified_filename=NULL);
 cor_result create_http_object2(KHttpObject *obj, char *url, uint32_t flag_encoding, const char *verified_filename = NULL);
+// Disk cache file I/O admission, used by every producer that can create,
+// truncate, write or unlink a cache file. A clean shutdown drains them first.
+void kgl_disk_io_enter();
+void kgl_disk_io_leave();
+struct KDiskIoGuard
+{
+	KDiskIoGuard() { kgl_disk_io_enter(); }
+	~KDiskIoGuard() { kgl_disk_io_leave(); }
+	KDiskIoGuard(const KDiskIoGuard&) = delete;
+	KDiskIoGuard& operator=(const KDiskIoGuard&) = delete;
+};
 extern std::atomic<bool> index_progress;
 extern index_scan_state_t index_scan_state;
 #endif

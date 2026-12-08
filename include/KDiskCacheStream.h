@@ -4,6 +4,7 @@
 #include "kmalloc.h"
 #include "kasync_file.h"
 #include "kfiber.h"
+#include "KDiskCache.h"
 #ifdef ENABLE_DISK_CACHE
 class KHttpObject;
 class KHttpRequest;
@@ -31,7 +32,7 @@ public:
 class KDiskCacheStream {
 public:
 	KDiskCacheStream() : filename(nullptr), fp(nullptr), buffer(nullptr),
-		hot(nullptr), buffer_left(0), buffer_size(0) {}
+		hot(nullptr), buffer_left(0), buffer_size(0), io_admitted(false) {}
 	~KDiskCacheStream()
 	{
 		reset(fp != nullptr);
@@ -48,6 +49,10 @@ private:
 		if (fp) {
 			kfiber_file_close(fp);
 			fp = nullptr;
+		}
+		if (io_admitted) {
+			kgl_disk_io_leave();
+			io_admitted = false;
 		}
 		if (filename) {
 			if (remove_file) {
@@ -66,6 +71,7 @@ private:
 	char* hot;
 	int buffer_left;
 	int buffer_size;
+	bool io_admitted;
 };
 #endif
 #endif

@@ -3,7 +3,7 @@ KCache cache;
 void init_cache() {
 	cache.init();
 }
-KCache::KCache() : disk_shutdown(disk_disabled), scan_restart(false)
+KCache::KCache() : disk_shutdown(disk_disabled), scan_restart(false), disk_io_count(0)
 {
 	count = 0;
 	mem_count = 0;

@@ -163,6 +163,9 @@ int64_t KSharedBigObject::open_write(KHttpObject* obj, int64_t from) {
 }
 void KSharedBigObject::close(KHttpObject* obj) {
 	if (read_refs == 0 && write_refs == 0 && fp) {
+		/* Closing the data file and publishing the .part progress both mutate
+		 * disk cache state, so a clean index marker must wait for them. */
+		KDiskIoGuard disk_io;
 		kfiber_file_close(fp);
 		fp = NULL;
 		if (KBIT_TEST(obj->index.flags, FLAG_IN_DISK)) {
@@ -267,6 +270,9 @@ int KSharedBigObject::read(KHttpRequest* rq, KHttpObject* obj, int64_t offset, c
 }
 void KSharedBigObject::close_write(KHttpObject* obj, int64_t write_from) {
 	assert(write_from >= 0);
+	/* The completion path rewrites the final cache header and submits its index
+	 * row, so it must be drained before a clean marker can be certified. */
+	KDiskIoGuard disk_io;
 	//printf("CloseWrite fiber=[%p] from=[" INT64_FORMAT "]\n", kfiber_self(), write_from);
 	std::list<BigObjectReadQueue*> notice_queues;
 	assert(obj->getRefs() > 0);

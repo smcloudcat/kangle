@@ -307,6 +307,9 @@ bool KHttpObjectBody::restore_header(KHttpObject* obj, char* buffer, int len)
 void KHttpObject::unlinkDiskFile()
 {
 	if (KBIT_TEST(index.flags, FLAG_IN_DISK)) {
+		/* The unlink and its index delete must both finish before a clean
+		 * marker is published, otherwise the marker would cover a stale row. */
+		KDiskIoGuard disk_io;
 #ifdef ENABLE_DB_DISK_INDEX
 		if (dci) {
 			dci->start(ci_del, this);
@@ -446,6 +449,9 @@ bool KHttpObject::save_header(KBufferFile* fp, const char* url, int url_len)
 
 bool KHttpObject::swapout(KBufferFile* file, bool fast_model)
 {
+	/* This call can create/truncate the cache file and submit its index row, so
+	 * a clean shutdown must not certify the index while it is running. */
+	KDiskIoGuard disk_io;
 	if (fast_model && !KBIT_TEST(index.flags, FLAG_IN_DISK)) {
 		return false;
 	}

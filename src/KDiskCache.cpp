@@ -413,7 +413,36 @@ int get_index_scan_progress()
 {
 	return (index_scan_state.first_index.load() * 100) / CACHE_DIR_MASK1;
 }
-bool saveCacheIndex(bool close_index)
+void kgl_disk_io_enter()
+{
+	cache.disk_io_enter();
+}
+void kgl_disk_io_leave()
+{
+	cache.disk_io_leave();
+}
+bool wait_disk_drain(int timeout_msec)
+{
+	// Admission must already be terminal: stop_disk() prevents new producers,
+	// so this only waits for the ones that entered before the stop. The scanner
+	// leaves recreate_index() at the next directory boundary once terminal.
+	if (!cache.is_disk_terminal()) {
+		return false;
+	}
+	int waited = 0;
+	for (;;) {
+		if (cache.is_disk_io_idle() && !index_progress.load()) {
+			return true;
+		}
+		if (waited >= timeout_msec) {
+			klog(KLOG_ERR, "disk cache drain timed out after %dms\n", timeout_msec);
+			return false;
+		}
+		my_msleep(20);
+		waited += 20;
+	}
+}
+bool saveCacheIndex(bool close_index, bool clean_shutdown)
 {
 	klog(KLOG_ERR, "save cache index now...\n");
 #ifdef ENABLE_DB_DISK_INDEX
@@ -422,6 +451,7 @@ bool saveCacheIndex(bool close_index)
 	}
 #else
 	(void)close_index;
+	(void)clean_shutdown;
 #endif
 #ifndef NDEBUG
 	cache.flush_mem_to_disk();
@@ -430,8 +460,13 @@ bool saveCacheIndex(bool close_index)
 #ifdef ENABLE_DB_DISK_INDEX
 	// Online saves commit metadata without terminating the index. This queue
 	// wait is NOT a disk-writer/scanner barrier, including during shutdown.
-	// Terminal closes must retain dirty until that lifecycle barrier exists.
-	dci->start(close_index ? ci_close : ci_flush, NULL);
+	// Terminal closes must retain dirty unless the caller drained the producers
+	// and asked for a clean marker explicitly.
+	ci_operator op = ci_flush;
+	if (close_index) {
+		op = clean_shutdown ? ci_close_clean : ci_close;
+	}
+	dci->start(op, NULL);
 	while (!dci->allWorkedDone()) {
 		my_msleep(100);
 	}

@@ -14,6 +14,11 @@ bool KDiskCacheStream::Open(KHttpObject *obj)
 	if (filename == nullptr) {
 		return false;
 	}
+	/* Admit before the file can be created so a concurrent clean-shutdown
+	 * drain either sees this producer or rejects the clean marker. reset()
+	 * releases the admission on every path that gives the file up. */
+	kgl_disk_io_enter();
+	io_admitted = true;
 	fp = kfiber_file_open(filename, fileWrite, 0);
 	if (fp == nullptr) {
 		reset(false);
