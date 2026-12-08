@@ -281,6 +281,30 @@ def native_page_javascript(tmp):
 #include <string>
 #include <iostream>
 using KString = std::string;
+// The admin forms escape configured values through this wrapper; the harness
+// must model it faithfully or the fragments would not compile.
+template<typename T> std::string html_escape_value(const T& v) {
+	std::ostringstream raw;
+	raw << v;
+	const std::string in = raw.str();
+	std::string out;
+	for (std::size_t i = 0; i < in.size(); ++i) {
+		switch (in[i]) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		case '\'': out += "&#39;"; break;
+		default: out += in[i]; break;
+		}
+	}
+	return out;
+}
+struct KHtmlAttrValue {
+	template<typename T> explicit KHtmlAttrValue(const T& v) : text(html_escape_value(v)) {}
+	std::string text;
+};
+inline std::ostream& operator<<(std::ostream& o, const KHtmlAttrValue& v) { return o << v.text; }
 std::string url_encode(const char* s) { return manage_url_component(s); }
 '''.replace('std::string url_encode', helpers + '\nstd::string url_encode')
     special = "a'\"<&=#%+\\\n中文</script>"
