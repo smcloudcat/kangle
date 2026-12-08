@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { onMounted, ref } from 'vue';
 import ChainView, { type Chain } from './ChainView.vue';
+import { sanitizeModuleHtml } from '../../sanitize-html';
 const props = defineProps<{ access: string, name: string, vh?: string }>();
 const curEditChain = ref(<Chain | null>null);
 const chains = ref(<Chain[]|null>null);
@@ -111,13 +112,13 @@ onMounted(flushChain);
                 <td>{{ chain.action }}<span v-if="chain.jump">:{{ chain.jump }}</span></td>
                 <td>
                     <div v-for="m in chain.v.acl">
-                        <span v-if="m.revers">!</span>{{ m.module }} {{ m.ref }} <span v-html="m.html"></span>
+                        <span v-if="m.revers">!</span>{{ m.module }} {{ m.ref }} <span v-html="sanitizeModuleHtml(m.html)"></span>
                         <span v-if="m.is_or>0"> ||</span>
                     </div>
                 </td>
                 <td>
                     <div v-for="m in chain.v.mark">
-                        <span v-if="m.revers">!</span>{{ m.module }} {{ m.ref }}<span v-html="m.html"></span>
+                        <span v-if="m.revers">!</span>{{ m.module }} {{ m.ref }}<span v-html="sanitizeModuleHtml(m.html)"></span>
                         <span v-if="m.is_or>0"> ||</span>
                     </div>
                 </td>
