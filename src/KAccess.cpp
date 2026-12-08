@@ -15,6 +15,7 @@
  *
  * See COPYING file for detail.
  */
+#include "KHtmlEscape.h"
 #include <string.h>
 #include <stdlib.h>
 #include <climits>
@@ -689,8 +690,8 @@ void KAccess::add_chain_form(KWStream& s, const char* vh, const KString& table_n
 	s << "<input type=hidden name=modelname value=''>\n";
 	s << "<input type=hidden name=mark value='0'>\n";
 	s << "<input type=hidden name=model value=''>\n";
-	s << "<input type=hidden name=table_name value='" << table_name << "'>\n";
-	s << "<input type=hidden name='file' value='" << file << "'/>\n";
+	s << "<input type=hidden name=table_name value='" << KHtmlAttrValue(table_name) << "'>\n";
+	s << "<input type=hidden name='file' value='" << KHtmlAttrValue(file) << "'/>\n";
 	s << "<input type=hidden name=index value='" << index << "'>\n";
 	s << "<input type=hidden name=id value='" << id << "'>\n";
 	s << "<input type=hidden name=add value='" << add << "'>\n";
@@ -1274,7 +1275,7 @@ void KAccess::htmlRadioAction(KWStream& s, kgl_jump_type* jump_value, int jump_t
 		if (jump_type == my_jump_type) {
 			s << "checked";
 		}
-		s << " value='" << my_type_name << "' name=jump_type>\n"
+		s << " value='" << KHtmlAttrValue(my_type_name) << "' name=jump_type>\n"
 			<< klang[my_type_name.c_str()];
 		s << "<select name=" << my_type_name
 			<< " onclick='javascript:accessaddform.jump_type["
@@ -1288,7 +1289,7 @@ void KAccess::htmlRadioAction(KWStream& s, kgl_jump_type* jump_value, int jump_t
 			if (jump_type == my_jump_type && jump && jump->name == table_names[i]) {
 				s << "selected";
 			}
-			s << " value='" << table_names[i] << "'>" << table_names[i]
+			s << " value='" << KHtmlAttrValue(table_names[i]) << "'>" << KHtmlAttrValue(table_names[i])
 				<< "</option>\n";
 		}
 		s << "</select>\n";

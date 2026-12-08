@@ -15,6 +15,7 @@
  *
  * See COPYING file for detail.
  */
+#include "KHtmlEscape.h"
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -526,9 +527,9 @@ void KAcserverManager::apiList(KWStream& s, const KString& name) {
 	s << "</table><br>";
 	s << "<form action='/apiform?action=" << (m_a ? "edit" : "add")
 		<< "' method='post'>";
-	s << LANG_NAME << ": <input name='name' value='" << (m_a ? m_a->name : "")
+	s << LANG_NAME << ": <input name='name' value='" << KHtmlAttrValue(m_a ? m_a->name : "")
 		<< "' " << (m_a ? "readonly" : "") << "><br>\n";
-	s << klang["file"] << ": <input name='file' size='80' value='" << (m_a ? m_a->apiFile
+	s << klang["file"] << ": <input name='file' size='80' value='" << KHtmlAttrValue(m_a ? m_a->apiFile
 		: "") << "'><br>\n";
 	if (m_a && m_a->type == WORK_TYPE_MT) {
 		s << "<input type=hidden name='type' value='mt'>";
@@ -618,11 +619,11 @@ void KAcserverManager::cmdList(KWStream& s, const KString& name) {
 	s << "</table><br>";
 	s << "<form action='/cmdform?action=" << (m_a ? "edit" : "add")
 		<< "' method='post'>";
-	s << LANG_NAME << ": <input name='name' value='" << (m_a ? m_a->name : "")
+	s << LANG_NAME << ": <input name='name' value='" << KHtmlAttrValue(m_a ? m_a->name : "")
 		<< "' " << (m_a ? "readonly" : "") << "><br>\n";
 	s << klang["file"] << ": <input name='file' value='"
-		<< (m_a ? m_a->cmd.c_str() : "") << "' size='80'><br>\n";
-	s << klang["env"] << ":<input name='env' value='" << (m_a ? m_a->getEnv()
+		<< KHtmlAttrValue(m_a ? m_a->cmd.c_str() : "") << "' size='80'><br>\n";
+	s << klang["env"] << ":<input name='env' value='" << KHtmlAttrValue(m_a ? m_a->getEnv()
 		: "") << "' size='80'><br>";
 	//type
 	const char* mp_display = "display:";
@@ -730,7 +731,7 @@ void KAcserverManager::acserverList(KWStream& s, const KString& name) {
 	}
 	s << "</table>\n<hr>";
 	s << "<form action=" << (m_a ? "/acserveredit" : "/acserveradd") << " method=post>\n";
-	s << LANG_NAME << ":<input name=name value='" << (m_a ? m_a->name : "") << "'";
+	s << LANG_NAME << ":<input name=name value='" << KHtmlAttrValue(m_a ? m_a->name : "") << "'";
 	if (m_a) {
 		s << " readonly";
 	}
