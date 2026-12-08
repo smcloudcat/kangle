@@ -30,6 +30,49 @@ void debug_print_wsa_buf(WSABUF* buf, int bc) {
 	fflush(stdout);
 }
 #endif
+namespace {
+/* RFC 7230 6.1: fields nominated by the origin's Connection header are
+ * hop-by-hop. Keep the names so later fields can be suppressed; a field that
+ * precedes the Connection header cannot be retracted here. */
+void record_hop_options(kgl_pop_header* pop_header, const char* val, int len) {
+	const size_t capacity = sizeof(pop_header->hop_options);
+	size_t used = strlen(pop_header->hop_options);
+	const char* pos = val;
+	const char* end = val + len;
+	while (pos < end) {
+		const char* comma = (const char*)memchr(pos, ',', (size_t)(end - pos));
+		if (comma == nullptr) comma = end;
+		const char* name = pos;
+		const char* name_end = comma;
+		while (name < name_end && (*name == ' ' || *name == '\t')) ++name;
+		while (name_end > name && (name_end[-1] == ' ' || name_end[-1] == '\t')) --name_end;
+		size_t name_len = (size_t)(name_end - name);
+		if (name_len > 0 && name_len < 64 && used + name_len + 2 < capacity) {
+			if (used > 0) pop_header->hop_options[used++] = ',';
+			for (size_t i = 0; i < name_len; ++i) {
+				char c = name[i];
+				pop_header->hop_options[used++] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+			}
+			pop_header->hop_options[used] = '\0';
+		}
+		pos = comma == end ? end : comma + 1;
+	}
+}
+bool is_hop_option(const kgl_pop_header* pop_header, const char* name, hlen_t name_len) {
+	if (pop_header->hop_options[0] == '\0') return false;
+	const char* pos = pop_header->hop_options;
+	const char* end = pos + strlen(pop_header->hop_options);
+	while (pos < end) {
+		const char* comma = (const char*)memchr(pos, ',', (size_t)(end - pos));
+		if (comma == nullptr) comma = end;
+		if ((hlen_t)(comma - pos) == name_len && kgl_mem_case_same(pos, name_len, name, name_len)) {
+			return true;
+		}
+		pos = comma == end ? end : comma + 1;
+	}
+	return false;
+}
+}
 int process_post_fiber(void* arg, int got) {
 	void** args = (void**)arg;
 	KHttpRequest* rq = (KHttpRequest*)args[0];
@@ -780,6 +823,9 @@ void KAsyncFetchObject::PushStatus(KHttpRequest* rq, int status_code) {
 		return;
 	}
 	pop_header.status_send = 1;
+	// A new final status starts a new header block; forget nominations from
+	// any previous response carried by the same object.
+	pop_header.hop_options[0] = '\0';
 	if (is_status_code_no_body(status_code)) {
 		pop_header.no_body = 1;
 	}
@@ -863,6 +909,25 @@ KGL_RESULT KAsyncFetchObject::PushHeader(KHttpRequest* rq, const char* attr, int
 		}
 	}
 	auto header = kgl_parse_response_header(attr, attr_len);
+	if (header == kgl_header_connection || khttp_field_equal(attr, attr_len, "proxy-connection")) {
+		/* Never forward these to the client. A tunnel still needs the origin's
+		 * upgrade handshake bytes, and parse_connection keeps the existing
+		 * close/keep-alive bookkeeping for pooled connections. */
+		if (KBIT_TEST(rq->sink->data.flags, RQ_CONNECTION_UPGRADE)) {
+			if (header == kgl_header_connection) {
+				return out->f->write_header(out->ctx, header, val, val_len);
+			}
+			return out->f->write_unknow_header(out->ctx, attr, attr_len, val, (hlen_t)val_len);
+		}
+		if (header == kgl_header_connection) {
+			record_hop_options(&pop_header, val, val_len);
+			rq->parse_connection(val, val + val_len);
+		}
+		return KGL_OK;
+	}
+	if (is_hop_option(&pop_header, attr, attr_len)) {
+		return KGL_OK;
+	}
 	switch (header) {
 	case kgl_header_alt_svc:
 		return KGL_OK;

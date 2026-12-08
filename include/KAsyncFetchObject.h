@@ -32,6 +32,9 @@ struct kgl_pop_header {
 	uint16_t interim_count : 4;
 	int keep_alive_time_out;
 	unsigned field_count;
+	// Lowercase, comma separated field names nominated by the origin's
+	// Connection header. Those are hop-by-hop and must not reach the client.
+	char hop_options[192];
 	int64_t response_length;
 	// Original framing length, independent of downstream filters/left_read.
 	int64_t response_remaining;

@@ -96,6 +96,8 @@ jobs:
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_host_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: management CSRF service regressions
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/csrf_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+    - name: hop-by-hop header and refused upgrade regressions
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/hop_header_upgrade_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: C++ safety regressions
       run: ctest --test-dir build --output-on-failure -R '^(gzip_decompress_regression|protocol_regression|dav_lock_regression)$'
     - name: internal download integrity regressions
