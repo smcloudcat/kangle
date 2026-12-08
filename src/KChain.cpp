@@ -159,7 +159,10 @@ void KChain::get_acl_short_html(KWStream& s) {
 	}
 	for (auto it = acls.begin(); it != acls.end(); ++it) {
 		s << ((*it).revers ? "!" : "") << (*it).m->get_module() << ": ";
-		(*it).m->get_display(s);
+		KStringBuf display;
+		(*it).m->get_display(display);
+		// get_display embeds configured values; escape them, keep our own markup.
+		khtml_escape_write(s, display.buf(), (size_t)display.size());
 		if ((*it).is_or) {
 			s << " [OR NEXT]";
 		}
@@ -172,7 +175,10 @@ void KChain::get_mark_short_html(KWStream& s) {
 	}
 	for (auto it = marks.begin(); it != marks.end(); ++it) {
 		s << ((*it).revers ? "!" : "") << (*it).m->get_module() << ": ";
-		(*it).m->get_display(s);
+		KStringBuf display;
+		(*it).m->get_display(display);
+		// get_display embeds configured values; escape them, keep our own markup.
+		khtml_escape_write(s, display.buf(), (size_t)display.size());
 		if ((*it).is_or) {
 			s << " [OR NEXT]";
 		}

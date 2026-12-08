@@ -331,11 +331,12 @@ void KAuthMark::get_display(KWStream &s) {
 		s << "unknow";
 		break;
 	case OPEN_FAILED:
-		s << "<font color='red'>failed</font>";
+		/* Display text is published escaped, so keep it plain text. */
+		s << "failed";
 		break;
 	case OPEN_SUCCESS:
 	case OPEN_NOT_MODIFIED:
-		s << "<font color='green'>success</font>";
+		s << "success";
 	}
 	s << ",require:" << getRequireUsers();
 }

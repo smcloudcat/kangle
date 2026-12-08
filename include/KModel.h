@@ -20,6 +20,7 @@
 #include <memory>
 #include "KConfigTree.h"
 #include "serializable.h"
+#include "KHtmlEscape.h"
 
 #define MODEL_ACL 	1
 #define MODEL_MARK	2
@@ -65,9 +66,14 @@ public:
 		KStringBuf out;
 		if (is_short) {
 			get_display(out);
-		} else {
-			get_html(out);
+			// Display text carries administrator supplied configuration values,
+			// so it is published escaped rather than as live markup.
+			KStringBuf escaped;
+			khtml_escape_write(escaped, out.buf(), (size_t)out.size());
+			m->add("html", escaped.str());
+			return;
 		}
+		get_html(out);
 		m->add("html", out.str());
 	}
 	bool isGlobal;

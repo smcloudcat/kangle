@@ -23,11 +23,10 @@ public:
 		if (brd) {
 			KMultiAcserver* as = static_cast<KMultiAcserver*>(brd->rd);
 			if (as) {
-				s << "<pre>";
+				/* Display text is published escaped, so no markup belongs here. */
 				as->buildAttribute(s);
 				s << "\nnodes info:\n";
 				as->getNodeInfo(s);
-				s << "</pre>";
 			}
 		}
 	}

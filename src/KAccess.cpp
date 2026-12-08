@@ -1096,7 +1096,10 @@ int KAccess::dump_named_module(KVirtualHostEvent* ctx, bool detail) {
 		if (detail) {
 			KStringBuf s;
 			m->get_display(s);
-			sl->add("html", s.str());
+			// The display text embeds configured values, so publish it escaped.
+			KStringBuf escaped;
+			khtml_escape_write(escaped, s.buf(), (size_t)s.size());
+			sl->add("html", escaped.str());
 		}
 	}
 	for (auto it = named_marks.begin(); it != named_marks.end(); ++it) {
@@ -1110,7 +1113,10 @@ int KAccess::dump_named_module(KVirtualHostEvent* ctx, bool detail) {
 		if (detail) {
 			KStringBuf s;
 			m->get_display(s);
-			sl->add("html", s.str());
+			// The display text embeds configured values, so publish it escaped.
+			KStringBuf escaped;
+			khtml_escape_write(escaped, s.buf(), (size_t)s.size());
+			sl->add("html", escaped.str());
 		}
 	}
 	return WHM_OK;
