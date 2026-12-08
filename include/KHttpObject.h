@@ -204,6 +204,12 @@ public:
 	KMutex* getLock() {
 		return &obj_lock[h];
 	}
+	bool is_evicting() const {
+		return evicting != 0;
+	}
+	void set_evicting(bool value) {
+		evicting = value ? 1 : 0;
+	}
 	int getRefs() {
 		u_short hh = h;
 		obj_lock[hh].Lock();
@@ -400,6 +406,10 @@ public:
 			unsigned char us_err_dead : 1;
 			unsigned char need_compress : 1;
 			unsigned char never_compress : 1;
+			/* Set under the owning hash lock while a cache batch is doing I/O on
+			 * this object. Readers must not acquire it until the batch clears the
+			 * bit, otherwise they could observe the object mid-eviction. */
+			unsigned char evicting : 1;
 		};
 		unsigned char runtime_flags;
 	};

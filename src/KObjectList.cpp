@@ -226,8 +226,26 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 	//实际发生磁盘IO
 	int count = 0;
 	while (thead) {
-		count++;
 		KTempHttpObject *tnext = thead->next;
+		KHttpObject *obj = thead->obj;
+		/* The batch was built while holding the cache lock, but it does yielding
+		 * I/O afterwards. Re-validate each entry under the owning hash lock right
+		 * before the I/O: if a request has acquired it meanwhile, leave it for a
+		 * later round instead of rewriting a live object. Setting evicting under
+		 * that lock stops new readers from acquiring it for the duration. */
+		{
+			KMutex *hash_lock = &cache.objHash[obj->h].lock;
+			hash_lock->Lock();
+			if (obj->getRefs() > 1 || obj->list_state != this->list_state) {
+				hash_lock->Unlock();
+				delete thead;
+				thead = tnext;
+				continue;
+			}
+			obj->set_evicting(true);
+			hash_lock->Unlock();
+		}
+		count++;
 		int gc_used_msec = (int)(kgl_current_msec - begin_msec);
 		if (swapout_flag && !cache.is_disk_shutdown() && !thead->is_dead) {
 			swapout(thead, bf,gc_used_msec);
@@ -271,6 +289,8 @@ void KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool re
 			delete obj->data;
 			obj->data = NULL;
 		}
+		// The object stays reachable either way, so release readers again.
+		obj->set_evicting(false);
 		lock->Unlock();
 		hash_lock->Unlock();
 		cache.unlock();
@@ -288,6 +308,7 @@ void KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool re
 		removed_result = cache.objHash[obj->h].remove(obj);
 		cache.count--;
 	}
+	obj->set_evicting(false);
 	lock->Unlock();
 	cache.unlock();
 	if (removed_result) {

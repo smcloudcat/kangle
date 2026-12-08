@@ -189,6 +189,13 @@ public:
 				obj = obj->next;
 				continue;
 			}
+			// A cache batch holds this object's raw pointer while it does disk I/O
+			// and then either removes it or rewrites its flags. Do not hand it to a
+			// request until the batch clears the marker under this same lock.
+			if (obj->is_evicting()) {
+				obj = obj->next;
+				continue;
+			}
 			if (rq->sink->data.min_obj_verified > 0 && obj->index.last_verified < rq->sink->data.min_obj_verified) {
 				//设置了最小验证时间
 				if (KBIT_TEST(rq->sink->data.min_obj_verified, 1)>0) {

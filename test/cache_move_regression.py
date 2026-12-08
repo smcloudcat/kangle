@@ -25,6 +25,19 @@ def function(name):
 guard = header[header.index("\tclass MoveGuard"):header.index("\tvoid lock()", header.index("\tclass MoveGuard"))]
 assert "move_in_progress = false" in (ROOT / "src/KCache.cpp").read_text()
 assert "KCache::MoveGuard move_guard(cache)" in function("void KObjectList::swap_all_obj()")
+move_body = function("int KObjectList::move(")
+result_body = function("void KObjectList::swapout_result(")
+# The batch must not start I/O on an object a request has acquired meanwhile, and
+# must mark it while it does, so finders cannot pick it up mid-eviction.
+assert "obj->set_evicting(true)" in move_body
+assert "obj->getRefs() > 1 || obj->list_state != this->list_state" in move_body
+assert move_body.index("obj->set_evicting(true)") < move_body.index("swapout(thead")
+assert result_body.count("obj->set_evicting(false)") == 2
+hash_header = (ROOT / "include/KHttpObjectHash.h").read_text(encoding="utf-8")
+get_body = hash_header[hash_header.index("inline KHttpObject *get(KHttpRequest *rq)"):]
+get_body = get_body[:get_body.index("return hit_obj;")]
+assert "obj->is_evicting()" in get_body
+assert "is_evicting" in (ROOT / "include/KHttpObject.h").read_text(encoding="utf-8")
 code = r'''
 #include <cassert>
 #include <atomic>
@@ -100,18 +113,34 @@ struct KHttpObject {
     int list_state = LIST_IN_MEM, h = 0;
     KMutex object_lock;
     ~KHttpObject(){delete data;}
-    int getRefs(){return refs.load();}
+    int getRefs(){
+        int r = refs.load();
+        if (acquire_after_scan) {
+            // A request finds and refs the object right after the batch was built.
+            acquire_after_scan = false;
+            refs.store(2);
+        }
+        return r;
+    }
+    bool is_evicting() const {return evicting;}
+    void set_evicting(bool value){evicting = value;}
+    bool evicting = false;
+    static bool acquire_after_scan;
+    static bool evicting_during_io;
     KMutex *getLock(){return &object_lock;}
     void release(){assert(refs.fetch_sub(1) > 0); ++releases;}
     bool swapout(KBufferFile *, bool) {
         ++io_calls;
         std::unique_lock<std::mutex> l(io_mutex);
+        evicting_during_io = evicting;
         io_entered = true; io_cv.notify_all();
         if (pause_io) io_cv.wait(l, []{return io_resume;});
         assert(refs > 0); assert(data);
         return io_result;
     }
 };
+bool KHttpObject::acquire_after_scan = false;
+bool KHttpObject::evicting_during_io = false;
 struct KTempHttpObject { KHttpObject *obj; bool is_dead; INT64 decSize; KTempHttpObject *next; };
 struct KObjectList {
     int list_state = 0, cache_model = DROP_DEAD;
@@ -150,6 +179,9 @@ void reset(KHttpObject &o) {
     io_calls = releases = removals = 0;
     io_entered = io_resume = pause_io = false;
     io_result = true;
+    o.evicting = false;
+    KHttpObject::acquire_after_scan = false;
+    KHttpObject::evicting_during_io = false;
 }
 int main(){
     KBufferFile bf;
@@ -179,6 +211,25 @@ int main(){
         {std::unique_lock<std::mutex> l(io_mutex); io_cv.wait(l,[]{return io_entered;}); o.refs=2; io_resume=true; io_cv.notify_all();}
         active.join();
         assert(o.data && removals==0 && releases==0 && !cache.move_in_progress);
+        assert(o.evicting_during_io && !o.evicting);
+    }
+    // A reader that acquires the object after the batch was built but before any
+    // I/O must make the batch skip it: no write, no removal, marker left clear.
+    {
+        KHttpObject o; reset(o);
+        o.acquire_after_scan = true;
+        assert(cache.objList[0].move(&bf,0,1,true)==0);
+        assert(io_calls==0 && removals==0 && releases==0 && !o.evicting);
+        assert(o.data && o.list_state==LIST_IN_MEM && !cache.move_in_progress);
+        assert(cache.count==1);
+    }
+    // The same recheck protects the dead/purge path used when disk is off.
+    {
+        KHttpObject o; reset(o);
+        o.index.flags |= FLAG_DEAD;
+        o.acquire_after_scan = true;
+        assert(cache.objList[0].move(&bf,0,0,false)==0);
+        assert(io_calls==0 && removals==0 && releases==0 && !o.evicting && o.data);
     }
     // Failed disk write takes the original unreferenced eviction path.
     {
