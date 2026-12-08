@@ -216,7 +216,7 @@ int main(int argc, char **argv) {
     # chain. Only the worker scheduler, cache container, and server object types
     # are adapters: this does NOT validate concurrent producer/I/O draining.
     disk_source = (ROOT / 'src/KDiskCache.cpp').read_text(encoding='utf-8')
-    save_body = disk_source[disk_source.index('bool saveCacheIndex(bool close_index)'):disk_source.index('cor_result create_http_object2(')]
+    save_body = disk_source[disk_source.index('bool saveCacheIndex(bool close_index, bool clean_shutdown)'):disk_source.index('cor_result create_http_object2(')]
     index_header = (ROOT / 'include/KDiskCacheIndex.h').read_text(encoding='utf-8')
     index_header = '\n'.join(line for line in index_header.splitlines() if not line.startswith('#include'))
     worker_body = source[source.index('kev_result diskCacheIndexCallBack('):source.rindex('#endif')]
@@ -287,7 +287,7 @@ void my_msleep(int) {}
 bool loadDiskCacheIndex(unsigned,unsigned,const char*,const char*,int) {return true;}
 '''
     combined_tests = r'''
-bool saveCacheIndex(bool close_index = false);
+bool saveCacheIndex(bool close_index = false, bool clean_shutdown = false);
 KDiskCacheIndex *dci=nullptr;
 int marker(const char *file) {
  sqlite3 *db=nullptr; assert(sqlite3_open(file,&db)==SQLITE_OK);
@@ -504,8 +504,8 @@ int main() {
     subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-pthread', '-I' + str(ROOT / 'third_party/sqlite'), str(cpp), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True, cwd=path, timeout=30)
 
-    # The only clean-close occurrences must be the state-machine implementation;
-    # no production caller is allowed to enqueue it without a proven barrier.
+    # The only clean-close occurrences must be the state-machine implementation
+    # and the single gated funnel in saveCacheIndex().
     import re
     for directory in ('src', 'include', 'module'):
         for production in (ROOT / directory).rglob('*'):
@@ -514,12 +514,14 @@ int main() {
             text = production.read_text(encoding='utf-8', errors='replace')
             text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
             assert not re.search(r'\bstart\s*\(\s*ci_close_clean\b', text), production
-            if production.name not in ('KDiskCacheIndex.cpp', 'KDiskCacheIndex.h'):
+            if production.name not in ('KDiskCacheIndex.cpp', 'KDiskCacheIndex.h', 'KDiskCache.cpp'):
                 assert not re.search(r'\bci_close_clean\b', text), production
-    assert 'ci_close_clean' not in save_body
-    assert 'bool saveCacheIndex(bool close_index = false);' in (ROOT / 'include/cache.h').read_text(encoding='utf-8')
-    assert 'saveCacheIndex(true);' in (ROOT / 'src/main.cpp').read_text(encoding='utf-8')
-    print('production worker hard-exit stays dirty; no production clean-close caller passed')
+    # The clean op is reachable only through the explicit parameter.
+    assert 'op = clean_shutdown ? ci_close_clean : ci_close;' in save_body
+    assert 'dci->start(op, NULL);' in save_body
+    assert 'bool saveCacheIndex(bool close_index = false, bool clean_shutdown = false);' in (ROOT / 'include/cache.h').read_text(encoding='utf-8')
+    assert 'saveCacheIndex(true, drained)' in (ROOT / 'src/main.cpp').read_text(encoding='utf-8')
+    print('production worker hard-exit stays dirty; the clean close is gated on an explicit drain')
 
     # Execute the production terminal path, not a copied implementation. Pending
     # callbacks and producers deliberately resume only AFTER shutdown_fiber has
@@ -552,8 +554,11 @@ struct Logger {void close() {}} accessLogger, errorLogger;
 struct Program {void deletePid() {}} singleProgram;
 namespace kconfig {void shutdown() {}}
 bool save_result=false;
+bool drain_result=true;
 int saves=0;
-bool saveCacheIndex(bool terminal) {assert(terminal); ++saves; return save_result;}
+int clean_saves=0;
+bool wait_disk_drain(int) {return drain_result;}
+bool saveCacheIndex(bool terminal, bool clean) {assert(terminal); ++saves; if(clean) ++clean_saves; return save_result;}
 '''
     shutdown_tests = r'''
 pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
@@ -587,6 +592,7 @@ int main() {
   delete dci; dci=nullptr; assert(destroyed==1);
  }
  assert(saves==2);
+ assert(clean_saves==2); // drain_result is true, so both terminal closes ask for clean
  puts("production shutdown retains terminal index owner for pending callbacks/producers (failed and successful save)");
 }
 '''
