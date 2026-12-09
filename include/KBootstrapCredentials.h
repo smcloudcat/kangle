@@ -96,6 +96,32 @@ inline bool read_file(const std::string& path, std::string& text) {
     bool ok = !ferror(fp);
     return fclose(fp) == 0 && ok;
 }
+// The first-install password is random but it stays in a readable config file
+// until an administrator replaces it. Record it next to that config so the
+// server can force a browser session to rotate it before any other write. The
+// file is exclusive 0600/private-DACL and holds the same secret the config file
+// already contains; it adds no new exposure and is best-effort (a failure only
+// loses the reminder, never the credential).
+inline std::string pending_path(const std::string& config) {
+    return config + ".bootstrap-pending";
+}
+inline bool write_pending(const std::string& config, const std::string& secret) {
+    std::string path = pending_path(config);
+    std::remove(path.c_str());
+    return private_create(path, secret);
+}
+inline bool read_pending(const std::string& config, std::string& secret) {
+    return read_file(pending_path(config), secret);
+}
+inline bool is_pending(const std::string& config, const std::string& password) {
+    if (password.empty()) return false;
+    std::string stored;
+    if (!read_file(pending_path(config), stored)) return false;
+    return stored == password;
+}
+inline void clear_pending(const std::string& config) {
+    std::remove(pending_path(config).c_str());
+}
 // Returns false without installing any known fallback password on all errors.
 // Existing explicit credentials (including old weak choices) are never reset.
 inline bool prepare(const std::string& config, const std::string& sample,
@@ -145,6 +171,7 @@ inline bool prepare(const std::string& config, const std::string& sample,
         bool published = link(tmp.c_str(), config.c_str()) == 0;
         unlink(tmp.c_str());
 #endif
+        if (published) write_pending(config, secret);
         return published;
     }
     // Serialize cooperating initializers; never let a later initializer replace
@@ -178,6 +205,7 @@ inline bool prepare(const std::string& config, const std::string& sample,
     if (!ok) unlink(tmp.c_str());
 #endif
     std::remove(lock.c_str());
+    if (ok) write_pending(config, secret);
     return ok;
 }
 }

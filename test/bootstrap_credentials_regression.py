@@ -42,21 +42,32 @@ def main():
         match = re.search(rb"password='([0-9a-f]{64})'", initial)
         assert match, initial
         assert b'__KANGLE_INITIALIZE_ADMIN_PASSWORD__' not in initial
+        pending = pathlib.Path(str(config) + '.bootstrap-pending')
+        assert pending.is_file(), 'first install must record the rotation reminder'
+        assert pending.read_bytes() == match.group(1), 'reminder must hold the generated password'
         if os.name != 'nt':
             assert config.stat().st_mode & 0o777 == 0o600
+            assert pending.stat().st_mode & 0o777 == 0o600
         else:
             # Protected DACL must not grant inherited Everyone/Users access.
             acl = subprocess.check_output(['icacls', str(config)], timeout=15).decode('mbcs')
             assert '(I)' not in acl and 'S-1-1-0' not in acl, acl
+            pending_acl = subprocess.check_output(['icacls', str(pending)], timeout=15).decode('mbcs')
+            assert '(I)' not in pending_acl and 'S-1-1-0' not in pending_acl, pending_acl
         run(fail=True)  # explicit credentials never touch the RNG/reset path
         assert config.read_bytes() == initial
+        assert pending.read_bytes() == match.group(1)
         config.unlink()
         run()
         assert config.read_bytes() != initial, 'installations reused credentials'
+        second = re.search(rb"password='([0-9a-f]{64})'", config.read_bytes())
+        assert second and second.group(1) != match.group(1), 'reminder not replaced'
+        assert pending.read_bytes() == second.group(1), 'reminder must track the new credential'
         config.write_bytes(b"<config><admin user='old' password='kangle'/></config>")
         old = config.read_bytes()
         run(fail=True)
         assert config.read_bytes() == old
+        assert pending.read_bytes() == second.group(1), 'explicit config must not rewrite the reminder'
         config.unlink()
         shutil.copyfile(sample, config)  # documented manual-copy installation
         marker_copy = config.read_bytes()

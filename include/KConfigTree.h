@@ -23,6 +23,11 @@ namespace kconfig {
 
 	constexpr int max_file_size = 10485760;
 	constexpr int default_file_index = 100;
+	/* First-install credential rotation gate. While the marker next to the
+	 * private config file still equals the configured password, browser sessions
+	 * must rotate it before any other management write. */
+	bool admin_initial_password_pending(const char* password);
+	void clear_admin_initial_password();
 	extern kgl_ref_str_t default_file_name;
 	using KConfigEventFlag = uint16_t;
 	constexpr KConfigEventFlag ev_subdir = 1;

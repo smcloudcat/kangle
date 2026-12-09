@@ -40,6 +40,7 @@
 #include	"log.h"
 #include 	"KHttpManage.h"
 #include	"KCsrfToken.h"
+#include	"KConfigTree.h"
 #include 	"kselector_manager.h"
 #include	"kmalloc.h"
 #include "KHttpObjectHash.h"
@@ -583,6 +584,23 @@ static bool manage_api_write_needs_csrf(KHttpRequest* rq) {
 	return rq->sink->data.meth == METH_POST && rq->sink->data.url->path != NULL &&
 		strcmp(rq->sink->data.url->path, "/core.whm") == 0;
 }
+/* A first install gets an OS-random password, but it stays readable in the
+ * private config file until someone rotates it. Browser sessions must change it
+ * under /config before any other write takes effect. Headerless automation is
+ * deliberately exempt so scripted provisioning keeps working. */
+static bool manage_initial_password_blocks(KHttpRequest* rq) {
+	if (rq->sink->data.meth != METH_POST) {
+		return false;
+	}
+	const char* path = rq->sink->data.url->path;
+	if (path != NULL && strcmp(path, "/configsubmit") == 0) {
+		return false;
+	}
+	if (!manage_request_has_browser_metadata(rq)) {
+		return false;
+	}
+	return kconfig::admin_initial_password_pending(conf.admin_passwd.c_str());
+}
 KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 
 	conf.admin_lock.Lock();
@@ -609,6 +627,12 @@ KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 		// A generic 403 may come from an already-dispatched business operation.
 		rq->response_header(_KS("X-Kangle-CSRF-Rejected"), _KS("1"));
 		return send_error2(rq, STATUS_FORBIDEN, "missing or invalid CSRF token");
+	}
+	if (manage_initial_password_blocks(rq)) {
+		klog(KLOG_WARNING, "[ADMIN_INITIAL_PASSWORD] %s %s\n", ips, rq->sink->data.raw_url.path);
+		return send_error2(rq, STATUS_FORBIDEN,
+			"the administrator password is still the one generated at installation; "
+			"change it under /config before any other management change");
 	}
 	// Query parameters may contain passwords or API credentials. Never log them.
 	klog(KLOG_NOTICE, "[ADMIN_SUCCESS]%s %s\n", ips, rq->sink->data.raw_url.path);

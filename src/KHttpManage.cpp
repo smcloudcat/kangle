@@ -281,6 +281,8 @@ bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 		errMsg = "failed to save administrator configuration";
 		return false;
 	}
+	// The installation-time password has been replaced; stop asking for a rotation.
+	kconfig::clear_admin_initial_password();
 	return true;
 }
 static bool manage_command_requires_post(const KString& cmd) {

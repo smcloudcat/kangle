@@ -2055,4 +2055,32 @@ namespace kconfig {
 		return true;
 	}
 #endif
+	static KString admin_config_filename() {
+#ifdef KANGLE_ETC_DIR
+		KString dir = KANGLE_ETC_DIR;
+#else
+		KString dir = conf.path + "/etc";
+#endif
+		return dir + CONFIG_FILE;
+	}
+	bool admin_initial_password_pending(const char* password) {
+		if (password == NULL || password[0] == '\0') {
+			return false;
+		}
+		std::string path = admin_config_filename().c_str();
+		std::string stored;
+		if (!kbootstrap::read_pending(path, stored)) {
+			return false;
+		}
+		if (stored == password) {
+			return true;
+		}
+		// The credential was rotated through another path: drop the stale marker
+		// instead of reporting the install as still pending.
+		kbootstrap::clear_pending(path);
+		return false;
+	}
+	void clear_admin_initial_password() {
+		kbootstrap::clear_pending(admin_config_filename().c_str());
+	}
 }
