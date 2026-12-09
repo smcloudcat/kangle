@@ -19,14 +19,18 @@ Not proven: browser behaviour, script-disabled clients, and console UI flows.
 The helper rewrites form actions in script, so a browser with scripts disabled
 cannot submit these forms by design (fail closed).
 """
+import argparse
 import base64
 import http.client
+import json
 import pathlib
 import re
 import secrets
+import select
 import socket
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode
 from runtime_fixture import copy_server, stop_server
 
@@ -52,10 +56,125 @@ def request(port, method, path, host, headers=None, body=None):
         conn.close()
 
 
+def split_rejection_probe(port, authority, credential, scenario, deadline_seconds=3.0):
+    """One POST, never retried; a reset is a failure even after readable headers.
+
+    Headers and body are separate socket writes. Delayed-body cases use an
+    event wait, not a sleep/retry loop. Expect clients never send a body
+    before a 100 response (and can receive a final refusal instead).
+    """
+    import io
+
+    started = time.perf_counter()
+    deadline = started + deadline_seconds
+    framing, body, expect, body_delay = scenario
+    lines = ['POST /changelang HTTP/1.1', 'Host: ' + authority,
+             'Authorization: ' + credential, 'Origin: http://' + authority,
+             'Content-Type: application/x-www-form-urlencoded', 'Connection: close']
+    lines.extend(framing)
+    if expect:
+        lines.append('Expect: 100-continue')
+    wire = ('\r\n'.join(lines) + '\r\n\r\n').encode('ascii')
+    raw = bytearray()
+    transport = 'deadline'
+    body_sent = False
+    error = None
+    sock = None
+    try:
+        sock = socket.create_connection(('127.0.0.1', port), timeout=deadline_seconds)
+        sock.settimeout(max(0.001, deadline - time.perf_counter()))
+        sock.sendall(wire)
+        send_at = time.perf_counter() + body_delay if body is not None and not expect else None
+        while time.perf_counter() < deadline:
+            now = time.perf_counter()
+            if send_at is not None and now >= send_at:
+                sock.settimeout(max(0.001, deadline - now))
+                sock.sendall(body)
+                body_sent = True
+                send_at = None
+            wait_until = min(deadline, send_at) if send_at is not None else deadline
+            readable, _, _ = select.select([sock], [], [], max(0, wait_until - time.perf_counter()))
+            if not readable:
+                continue
+            sock.settimeout(max(0.001, deadline - time.perf_counter()))
+            block = sock.recv(65536)
+            if not block:
+                transport = 'EOF'
+                break
+            raw.extend(block)
+            # An Expect client waits for the final rejection, not a timer-based
+            # fallback upload. An actual interim 100 permits exactly one upload.
+            if expect and not body_sent and b'HTTP/1.1 100 ' in raw and body is not None:
+                sock.sendall(body)
+                body_sent = True
+    except ConnectionResetError as exc:
+        transport, error = 'reset', str(exc)
+    except (socket.timeout, TimeoutError) as exc:
+        transport, error = 'deadline', str(exc)
+    except OSError as exc:
+        transport, error = 'socket-error', str(exc)
+    finally:
+        if sock is not None:
+            sock.close()
+
+    class BufferedSocket:
+        def makefile(self, mode):
+            return io.BytesIO(raw)
+
+    status, headers, payload, complete = None, {}, b'', False
+    try:
+        response = http.client.HTTPResponse(BufferedSocket())
+        response.begin()
+        status = response.status
+        headers = dict((k.lower(), v) for k, v in response.getheaders())
+        payload = response.read()
+        # A close-delimited message requires a clean EOF, not a deadline/reset.
+        complete = (not response.will_close or 'content-length' in headers or
+                    response.chunked or transport == 'EOF')
+    except (http.client.HTTPException, OSError, ValueError) as exc:
+        error = error or str(exc)
+    passed = (status == 403 and complete and transport == 'EOF' and
+              headers.get('x-kangle-csrf-rejected') == '1')
+    return {'status': status, 'transport': transport, 'complete': complete,
+            'marker': headers.get('x-kangle-csrf-rejected'),
+            'elapsed_seconds': round(time.perf_counter() - started, 4),
+            'body_sent': body_sent, 'response_bytes': len(raw),
+            'payload_bytes': len(payload), 'passed': passed, 'error': error}
+
+
+def run_split_rejection(port, authority, credential, repeats):
+    scenarios = [
+        ('small-cl-split', (['Content-Length: 7'], b'lang=en', False, 0)),
+        ('small-cl-delayed', (['Content-Length: 7'], b'lang=en', False, 0.15)),
+        ('large-cl-64k-split', (['Content-Length: 65536'], b'x' * 65536, False, 0)),
+        ('expect-100-wait-final', (['Content-Length: 7'], b'lang=en', True, 0)),
+        ('chunked-split', (['Transfer-Encoding: chunked'], b'7\r\nlang=en\r\n0\r\n\r\n', False, 0)),
+        ('huge-cl-no-body', (['Content-Length: 1073741824'], None, False, 0)),
+        ('incomplete-body', (['Content-Length: 7'], b'lang=', False, 0)),
+    ]
+    failures = 0
+    for name, scenario in scenarios:
+        for attempt in range(1, repeats + 1):
+            result = split_rejection_probe(port, authority, credential, scenario)
+            result.update(scenario=name, attempt=attempt)
+            print('split rejection: ' + json.dumps(result, sort_keys=True), flush=True)
+            failures += not result['passed']
+    print('split rejection: %d/%d passed' % (len(scenarios) * repeats - failures,
+                                             len(scenarios) * repeats))
+    return 1 if failures else 0
+
+
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit(__doc__)
-    binary = str(pathlib.Path(sys.argv[1]).resolve(strict=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary')
+    parser.add_argument('--split-rejection', action='store_true',
+                        help='run only bounded raw-socket split-upload refusal checks')
+    parser.add_argument('--split-repeats', type=int, default=3,
+                        help='independent POST samples per split scenario (default: 3)')
+    args = parser.parse_args()
+    if not 1 <= args.split_repeats <= 20:
+        parser.error('--split-repeats must be between 1 and 20')
+    binary = str(pathlib.Path(args.binary).resolve(strict=True))
     tmp = tempfile.mkdtemp(prefix='kangle-form-csrf-')
     proc = None
     try:
@@ -91,6 +210,9 @@ def main():
 
         proc = start_server(executable, root)
         wait_for_port(port)
+
+        if args.split_rejection:
+            return run_split_rejection(port, authority, credential, args.split_repeats)
 
         status, page, _ = request(port, 'GET', '/config', authority, dict(auth))
         check(status == 200, 'GET /config', status)
