@@ -85,6 +85,17 @@ def main():
         if needle not in helper:
             print('FAIL: page helper lost %r' % needle)
             errors += 1
+    # Parser-time submit must see the prototype patch: installing just before
+    # </body> is too late even though every helper keyword is still present.
+    if '"<body"' not in helper or 'body = end + 1;' not in helper:
+        print('FAIL: helper is not installed after the opening body tag')
+        errors += 1
+    if '"</body>"' in helper:
+        print('FAIL: end-of-body installation races parser-time submissions')
+        errors += 1
+    if 'page.insert(body, helper)' not in helper:
+        print('FAIL: helper insertion point no longer uses the body boundary')
+        errors += 1
     send = function_body(manage, 'bool KHttpManage::sendHttp(const KString& msg)')
     if 'inject_manage_csrf_helper' not in send:
         print('FAIL: the shared funnel no longer injects the helper')

@@ -995,13 +995,31 @@ static bool inject_manage_csrf_helper(std::string& page) {
 	if (page.empty()) {
 		return false;
 	}
-	// Only HTML documents that end their body get the helper. Plain text
-	// replies and redirects never reach this path with a body to extend.
+	// Install before any page-owned inline script can submit a form (notably
+	// the reboot page). End-of-body installation is too late for those calls.
 	size_t body = std::string::npos;
-	for (size_t pos = 0; pos + 7 <= page.size(); ++pos) {
-		if (page[pos] == '<' && strncasecmp(page.c_str() + pos, "</body>", 7) == 0) {
-			body = pos;
+	for (size_t pos = 0; pos + 5 < page.size(); ++pos) {
+		if (page[pos] != '<' || strncasecmp(page.c_str() + pos, "<body", 5) != 0) {
+			continue;
 		}
+		char boundary = page[pos + 5];
+		if (boundary != '>' && boundary != ' ' && boundary != '\t' &&
+			boundary != '\r' && boundary != '\n') {
+			continue;
+		}
+		char quote = 0;
+		for (size_t end = pos + 5; end < page.size(); ++end) {
+			char c = page[end];
+			if (quote) {
+				if (c == quote) quote = 0;
+			} else if (c == '\'' || c == '"') {
+				quote = c;
+			} else if (c == '>') {
+				body = end + 1;
+				break;
+			}
+		}
+		break;
 	}
 	if (body == std::string::npos) {
 		return false;

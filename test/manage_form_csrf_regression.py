@@ -166,6 +166,17 @@ def main():
                                              'Content-Type': 'application/x-www-form-urlencoded'}), body)
         check(status == 403, 'none metadata never exempts writes', status)
 
+        # /reboot renders an immediate inline submit to /reboot_submit; merely
+        # fetching it does not reboot the server. The helper must precede it.
+        status, reboot_page, _ = request(port, 'POST', '/reboot?_csrf=' + token,
+                                        authority, post_headers, b'')
+        check(status == 200, 'reboot confirmation page rendered', status)
+        reboot_text = reboot_page.decode('utf-8', 'replace')
+        helper_pos = reboot_text.find('HTMLFormElement.prototype')
+        submit_pos = reboot_text.find("document.getElementById('reboot_submit').submit()")
+        check(0 <= helper_pos < submit_pos,
+              'CSRF helper installed before parser-time submit')
+
         print('manage form CSRF: %d checks passed' % checks)
         return 0
     finally:
