@@ -87,6 +87,7 @@ jobs:
         python3 -B test/csrf_token_regression.py
         python3 -B test/module_display_escape_regression.py
         python3 -B test/module_html_attr_escape_regression.py
+        python3 -B test/manage_csrf_static_regression.py
         python3 module/whm/trust_boundary_regression.py
         python3 test/whm_request_regression.py
         g++ -std=c++11 -Wall -Wextra -Werror test/dav_put_file_regression.cpp -o /tmp/dav_put_file_regression
@@ -98,7 +99,9 @@ jobs:
     - name: management Host service regressions
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_host_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: management CSRF service regressions
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/csrf_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: |
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/csrf_service_regression.py "$GITHUB_WORKSPACE/build/kangle"
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_form_csrf_regression.py "$GITHUB_WORKSPACE/build/kangle"
     - name: hop-by-hop header and refused upgrade regressions
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/hop_header_upgrade_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: disk cache clean restart acceptance

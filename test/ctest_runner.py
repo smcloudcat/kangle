@@ -106,7 +106,8 @@ def main():
         else:
             tests = ('host_proxy_integration.py', 'cdn_upstream_integration.py',
                      'cache_date_regression.py', 'gzip_cache_integration.py',
-                     'initial_password_regression.py')
+                     'initial_password_regression.py',
+                     'manage_form_csrf_regression.py')
             if args.http_protocol:
                 if args.openssl is None:
                     parser.error('--http-protocol requires --openssl')

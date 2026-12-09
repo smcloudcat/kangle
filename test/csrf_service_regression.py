@@ -6,8 +6,8 @@ Uses a private temporary installation, a dynamic loopback listener and random
 throwaway credentials. Validates that browser-originated POSTs to /core.whm need
 a signed token, while headerless automation and reads stay allowed.
 
-Scope: this covers the JSON/WHM API path only. Native legacy HTML forms keep the
-existing POST + same-origin policy and are not token-bound.
+Scope: browser POSTs to /core.whm carry the token in a request header, native
+legacy forms in the action query (see manage_form_csrf_regression.py).
 """
 import base64
 import http.client
@@ -140,7 +140,7 @@ def main():
             payload = urlencode({'item': '6', 'user': user, 'password': replacement,
                                  'auth_type': 'basic', 'crypt': 'plain',
                                  'admin_ips': '~127.0.0.1'}).encode('ascii')
-            status, _, _ = request(port, 'POST', '/configsubmit', authority,
+            status, _, _ = request(port, 'POST', '/configsubmit?_csrf=' + token, authority,
                                   {'Origin': origin, 'Authorization': credential,
                                    'Content-Type': 'application/x-www-form-urlencoded'},
                                   payload)

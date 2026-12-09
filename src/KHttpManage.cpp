@@ -34,6 +34,7 @@
 #include "KVirtualHostManage.h"
 #include "KBodyWStream.h"
 #include "KCsrfToken.h"
+#include "KManageCsrf.h"
 #include "KProcessManage.h"
 #include "KLogHandle.h"
 #include "KUrlParser.h"
@@ -983,7 +984,56 @@ bool KHttpManage::sendHttp(const char* msg, INT64 content_length, const char* co
 	}
 	return true;
 }
+/* Native pages are plain HTML strings, including the forms rendered by access
+ * rules, virtual hosts and the acserver editors. Legacy form posts cannot carry
+ * a request header, so one inline helper appends the token to the action URL at
+ * submit time. It also patches HTMLFormElement.submit because the console
+ * builds several action forms in script and calls submit() directly, which does
+ * not dispatch a submit event. Without script the form would be refused by the
+ * management gate; that is intentional fail-closed behaviour. */
+static bool inject_manage_csrf_helper(std::string& page) {
+	if (page.empty()) {
+		return false;
+	}
+	// Only HTML documents that end their body get the helper. Plain text
+	// replies and redirects never reach this path with a body to extend.
+	size_t body = std::string::npos;
+	for (size_t pos = 0; pos + 7 <= page.size(); ++pos) {
+		if (page[pos] == '<' && strncasecmp(page.c_str() + pos, "</body>", 7) == 0) {
+			body = pos;
+		}
+	}
+	if (body == std::string::npos) {
+		return false;
+	}
+	std::string token = manage_csrf_token();
+	if (token.empty()) {
+		return false;
+	}
+	std::string helper =
+		"\n<script>(function(){var t='";
+	helper += token;
+	helper +=
+		"';\n"
+		"function b(f){if(!f||String(f.method||'').toLowerCase()!=='post'){return;}"
+		"var u=f.getAttribute('action');if(u===null){u='';}"
+		"if(u.indexOf('_csrf=')>=0){return;}"
+		"f.setAttribute('action',u+(u.indexOf('?')<0?'?':'&')+'_csrf='+t);}\n"
+		"var p=window.HTMLFormElement&&HTMLFormElement.prototype;"
+		"if(p){var s=p.submit;p.submit=function(){b(this);return s.apply(this,arguments);};}\n"
+		"document.addEventListener('submit',function(e){b(e.target);},true);\n"
+		"for(var i=0;i<document.forms.length;i++){b(document.forms[i]);}\n"
+		"})();</script>\n";
+	page.insert(body, helper);
+	return true;
+}
 bool KHttpManage::sendHttp(const KString& msg) {
+	if (msg.size() > 0) {
+		std::string page(msg.c_str(), msg.size());
+		if (inject_manage_csrf_helper(page)) {
+			return sendHttp(page.c_str(), (INT64)page.size());
+		}
+	}
 	return sendHttp(msg.c_str(), msg.size());
 }
 void KHttpManage::sendTest() {
@@ -2000,6 +2050,10 @@ bool KHttpManage::start(bool& hit) {
 		urlValue.parse(postData);
 	}
 	parseUrl(rq->sink->data.url->param);
+	// The management gate consumes the form token from the action URL. It is an
+	// authentication field, not configuration: never let a handler read or store
+	// it as part of the submitted object.
+	removeUrlValue("_csrf");
 	if (strcmp(rq->sink->data.url->path, "/command") == 0) {
 		return runCommand();
 	}

@@ -14,6 +14,7 @@ broken. It only proves this management-port behavior, not the console UI.
 import base64
 import http.client
 import pathlib
+import re
 import secrets
 import shutil
 import socket
@@ -102,14 +103,22 @@ def main():
                 return headers
 
             # Reads stay available: the operator must reach the password form.
-            status, _, _ = request(port, 'GET', '/config', authority, browser_headers())
+            status, body, _ = request(port, 'GET', '/config', authority, browser_headers())
             expect(status == 200, 'read while pending: %d' % status)
+            # Every browser POST needs the page token, including the rotation form.
+            match = re.search(rb"var t='([^']+)'", body)
+            expect(match is not None, 'password page must embed a form token')
+            page_token = match.group(1).decode('ascii')
             # A browser-originated write is refused while the initial password is
             # still in use.
-            status, body, _ = request(port, 'POST', '/clean_all_cache', authority,
-                                      browser_headers())
+            status, body, _ = request(port, 'POST', '/clean_all_cache?_csrf=' + page_token,
+                                      authority, browser_headers())
             expect(status == 403, 'browser write while pending: %d' % status)
             expect(b'generated at installation' in body, 'refusal must explain the rotation')
+            # A browser write without any token is refused by the CSRF gate first.
+            status, _, _ = request(port, 'POST', '/clean_all_cache', authority,
+                                   browser_headers())
+            expect(status == 403, 'untokened browser write: %d' % status)
             # Headerless automation is deliberately exempt.
             status, _, _ = request(port, 'POST', '/clean_all_cache', authority,
                                    {'Authorization': credential})
@@ -119,7 +128,8 @@ def main():
             payload = urlencode({'item': '6', 'user': user, 'password': replacement,
                                  'auth_type': 'basic', 'crypt': 'plain',
                                  'admin_ips': '127.0.0.1'}).encode('ascii')
-            status, _, _ = request(port, 'POST', '/configsubmit', authority,
+            status, _, _ = request(port, 'POST', '/configsubmit?_csrf=' + page_token,
+                                   authority,
                                    browser_headers({'Content-Type':
                                                     'application/x-www-form-urlencoded'}),
                                    payload)
@@ -127,14 +137,24 @@ def main():
             expect(not pending.exists(), 'rotation must clear the reminder file')
             credential = 'Basic ' + base64.b64encode(
                 (user + ':' + replacement).encode('ascii')).decode('ascii')
-            status, _, _ = request(port, 'POST', '/clean_all_cache', authority,
-                                   browser_headers())
+            # Tokens are bound to the credential snapshot: the page token issued
+            # before the rotation must be reissued by reloading the page.
+            status, _, _ = request(port, 'POST', '/clean_all_cache?_csrf=' + page_token,
+                                   authority, browser_headers())
+            expect(status == 403, 'pre-rotation token must not survive: %d' % status)
+            status, body, _ = request(port, 'GET', '/config', authority, browser_headers())
+            expect(status == 200, 'read after rotation: %d' % status)
+            fresh = re.search(rb"var t='([^']+)'", body)
+            expect(fresh is not None, 'rotated page must embed a new token')
+            page_token = fresh.group(1).decode('ascii')
+            status, _, _ = request(port, 'POST', '/clean_all_cache?_csrf=' + page_token,
+                                   authority, browser_headers())
             expect(status == 200, 'browser write after rotation: %d' % status)
             # A stale reminder (password changed outside the form) must neither
             # block nor linger.
             pending.write_text(password, encoding='utf-8')
-            status, _, _ = request(port, 'POST', '/clean_all_cache', authority,
-                                   browser_headers())
+            status, _, _ = request(port, 'POST', '/clean_all_cache?_csrf=' + page_token,
+                                   authority, browser_headers())
             expect(status == 200, 'stale reminder must not block: %d' % status)
             expect(not pending.exists(), 'stale reminder must be dropped')
             # The stale value must not have been treated as the live credential.

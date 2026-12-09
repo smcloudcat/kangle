@@ -40,6 +40,7 @@
 #include	"log.h"
 #include 	"KHttpManage.h"
 #include	"KCsrfToken.h"
+#include	"KManageCsrf.h"
 #include	"KConfigTree.h"
 #include 	"kselector_manager.h"
 #include	"kmalloc.h"
@@ -558,8 +559,9 @@ static bool manage_action_requires_post(const char* path) {
 	return false;
 }
 /* Browser-initiated JSON/WHM writes must carry a token issued to this admin
- * origin. Headerless CLI/Basic automation keeps working, and native legacy HTML
- * forms keep the POST + same-origin policy (they are not token-bound yet).
+ * origin. Headerless CLI/Basic automation keeps working. Native legacy HTML
+ * forms cannot set a header, so they carry the same token in their action URL
+ * (see manage_csrf_token); that is the only accepted query field.
  * Tokens are stateless and signed with a per-installation secret, so any worker
  * process can validate a token issued by another. */
 static bool manage_request_has_browser_metadata(KHttpRequest* rq) {
@@ -569,20 +571,53 @@ static bool manage_request_has_browser_metadata(KHttpRequest* rq) {
 		rq->get_http_value(_KS("Sec-Fetch-Site"), &value);
 }
 static bool manage_csrf_token_ok(KHttpRequest* rq) {
+	const char* token = NULL;
+	size_t token_len = 0;
 	kgl_str_t value;
-	if (!rq->get_http_value(_KS("X-CSRF-Token"), &value)) {
-		return false;
+	KUrlValue query;
+	if (rq->get_http_value(_KS("X-CSRF-Token"), &value)) {
+		token = value.data;
+		token_len = value.len;
+	} else {
+		// Legacy HTML forms append the token to the action URL. Nothing else
+		// reads this field: KHttpManage strips it before dispatching.
+		if (!query.parse(rq->sink->data.url->param)) {
+			return false;
+		}
+		const char* field = query.getx("_csrf");
+		if (field == NULL) {
+			return false;
+		}
+		token = field;
+		token_len = strlen(field);
 	}
 	conf.admin_lock.Lock();
 	defer(conf.admin_lock.Unlock());
 	if (!csrf_token_init(conf.path.c_str(), conf.admin_user.c_str(), conf.admin_passwd.c_str())) {
 		return false;
 	}
-	return csrf_token_validate(value.data, value.len, conf.admin_user.c_str(), conf.admin_passwd.c_str());
+	return csrf_token_validate(token, token_len, conf.admin_user.c_str(), conf.admin_passwd.c_str());
+}
+std::string manage_csrf_token() {
+	char token[128];
+	conf.admin_lock.Lock();
+	defer(conf.admin_lock.Unlock());
+	if (!csrf_token_init(conf.path.c_str(), conf.admin_user.c_str(), conf.admin_passwd.c_str())) {
+		return std::string();
+	}
+	// An operator can keep an editor page open longer than a console tab, so
+	// page-embedded tokens live fifty minutes. Validation refuses any expiry
+	// more than an hour ahead (clock-jump guard), so this stays inside it.
+	if (!csrf_token_issue_ttl(token, sizeof(token), 50 * 60,
+		conf.admin_user.c_str(), conf.admin_passwd.c_str())) {
+		return std::string();
+	}
+	return std::string(token);
 }
 static bool manage_api_write_needs_csrf(KHttpRequest* rq) {
-	return rq->sink->data.meth == METH_POST && rq->sink->data.url->path != NULL &&
-		strcmp(rq->sink->data.url->path, "/core.whm") == 0;
+	// Every browser-originated management write needs a token, including the
+	// native forms and the legacy .km command URLs.
+	return rq->sink->data.meth == METH_POST;
 }
 /* A first install gets an OS-random password, but it stays readable in the
  * private config file until someone rotates it. Browser sessions must change it
