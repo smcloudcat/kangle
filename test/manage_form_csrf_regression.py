@@ -153,6 +153,19 @@ def main():
                               {'Authorization': credential, 'Origin': origin})
         check(status == 200, 'same-origin read unaffected', status)
 
+        # Real browsers label address-bar/bookmark navigation as "none".
+        status, _, _ = request(port, 'GET', '/config', authority,
+                               dict(auth, **{'Sec-Fetch-Site': 'none'}))
+        check(status == 200, 'direct configuration navigation allowed', status)
+        status, _, _ = request(port, 'GET', '/config', authority,
+                               dict(auth, **{'Sec-Fetch-Site': 'none',
+                                             'Origin': 'http://localhost:1'}))
+        check(status == 403, 'direct navigation cannot mask hostile origin', status)
+        status, _, _ = request(port, 'POST', '/changelang?_csrf=' + token, authority,
+                               dict(auth, **{'Sec-Fetch-Site': 'none',
+                                             'Content-Type': 'application/x-www-form-urlencoded'}), body)
+        check(status == 403, 'none metadata never exempts writes', status)
+
         print('manage form CSRF: %d checks passed' % checks)
         return 0
     finally:

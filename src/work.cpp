@@ -479,8 +479,14 @@ static bool is_cross_site_manage_request(KHttpRequest* rq) {
 	}
 	kgl_str_t value;
 	if (rq->get_http_value(_KS("Sec-Fetch-Site"), &value)) {
+		// Address-bar/bookmark navigation has no initiator origin. Permit it
+		// only for the native read-only configuration entry, never writes.
+		bool direct_config_read = rq->sink->data.meth == METH_GET &&
+			rq->sink->data.url->path != NULL &&
+			strcmp(rq->sink->data.url->path, "/config") == 0 &&
+			kgl_mem_case_same(value.data, value.len, _KS("none"));
 		// same-site is NOT same-origin (ports and sibling hosts differ).
-		if (!kgl_mem_case_same(value.data, value.len, _KS("same-origin"))) {
+		if (!direct_config_read && !kgl_mem_case_same(value.data, value.len, _KS("same-origin"))) {
 			return true;
 		}
 		// Do not let Fetch Metadata mask a contradictory Origin/Referer.
