@@ -1,6 +1,9 @@
 [submodule "khttpd"]
 	path = khttpd
-	url = https://github.com/netcccyun/khttpd
+	# Fork of netcccyun/khttpd. The parent repository pins a commit that only
+	# exists here (management rejection close drain), so the submodule must point
+	# at the fork; upstream remains the source for future merges.
+	url = https://github.com/smcloudcat/khttpd
 [submodule "kasync"]
 	path = kasync
 	url = https://github.com/netcccyun/kasync
