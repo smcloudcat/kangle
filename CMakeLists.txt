@@ -98,6 +98,12 @@ list(APPEND EXTWORKER_SOURCE_FILES
     khttpd/src/KAutoBuffer.cpp
     src/win_iconv.cpp
 )
+# global.h is generated (see configure_file below) and lives in the build tree, so
+# its directory must come first: this file is included as "global.h" and a stale
+# copy next to a source header would win over it.  module/webdav does not consume
+# KANGLE_INCLUDE_DIR and needs this variable directly.
+set(KANGLE_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/include")
+list(APPEND KANGLE_INCLUDE_DIR ${KANGLE_GENERATED_INCLUDE_DIR})
 list(APPEND KANGLE_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND KANGLE_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/module/whm)
 list(APPEND KANGLE_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/module/access)
@@ -259,7 +265,18 @@ if (ENABLE_JEMALLOC)
 	list(APPEND KANGLE_LIBS jemalloc)
 endif()
 message(STATUS "kangle version ${KANGLE_VERSION}")
-configure_file(${KANGLE_DIR}/include/global.h.in ${KANGLE_DIR}/include/global.h @ONLY)
+# Generate into the build tree.  This used to write ${KANGLE_DIR}/include/global.h,
+# that is into the source directory, so every configure rewrote a tracked file with
+# platform-specific settings: configuring on Linux after a Windows build left
+# ENABLE_ZSTD defined and the next Windows build failed on a missing zstd.h, and
+# "git status" was never clean.  The header is now untracked and per build tree.
+if(EXISTS "${KANGLE_DIR}/include/global.h")
+    message(WARNING
+        "${KANGLE_DIR}/include/global.h is a leftover generated header and shadows "
+        "the one in the build tree. Delete it; the source of truth is "
+        "include/global.h.in.")
+endif()
+configure_file(${KANGLE_DIR}/include/global.h.in ${CMAKE_CURRENT_BINARY_DIR}/include/global.h @ONLY)
 add_executable(kangle ${KANGLE_SOURCE_FILES} ${KHTTPD_INCLUDE_FILES})
 if (WIN32)
 	# cron.dll finds these with GetProcAddress, as cron.so does with dlsym.
