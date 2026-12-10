@@ -26,6 +26,7 @@
 
 #include<time.h>
 
+#include <atomic>
 #include <sstream>
 
 #include<map>
@@ -617,6 +618,16 @@ std::string manage_csrf_token() {
 	conf.admin_lock.Lock();
 	defer(conf.admin_lock.Unlock());
 	if (!csrf_token_init(conf.path.c_str(), conf.admin_user.c_str(), conf.admin_passwd.c_str())) {
+		// Without the key the page ships no token, so every browser write is
+		// refused with 403. That is the safe direction, but it must not be
+		// silent: the usual cause is an etc directory whose filesystem cannot
+		// express an owner-only mode (9p/drvfs, CIFS with a fixed fmask, FAT).
+		static std::atomic<bool> logged(false);
+		if (!logged.exchange(true)) {
+			klog(KLOG_ERR, "[ADMIN_CSRF_UNAVAILABLE] cannot create a private csrf key in [%s];"
+				" browser management writes will be refused until this is fixed\n",
+				conf.path.c_str());
+		}
 		return std::string();
 	}
 	// An operator can keep an editor page open longer than a console tab, so

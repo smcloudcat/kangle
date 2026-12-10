@@ -216,7 +216,19 @@ SecretResult create_secret_file(const std::string& path)
 	bool ok = link(temporary.c_str(), path.c_str()) == 0;
 	int error = errno;
 	unlink(temporary.c_str());
-	return ok || error == EEXIST ? SECRET_OK : SECRET_ERROR;
+	if (!ok && error == EEXIST) return SECRET_OK;
+	if (!ok) return SECRET_ERROR;
+	// Publishing only proves the name exists. Filesystems that cannot express
+	// owner-only modes (9p/drvfs, CIFS with a fixed fmask, FAT) report a
+	// world-readable file here; a master key that anyone can read is worse
+	// than no key at all, so remove it and let the caller fail closed.
+	struct stat published;
+	if (lstat(path.c_str(), &published) != 0 || !S_ISREG(published.st_mode) ||
+		published.st_uid != geteuid() || (published.st_mode & 077) != 0) {
+		unlink(path.c_str());
+		return SECRET_ERROR;
+	}
+	return SECRET_OK;
 #endif
 }
 
