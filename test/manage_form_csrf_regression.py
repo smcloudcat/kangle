@@ -56,57 +56,135 @@ def request(port, method, path, host, headers=None, body=None):
         conn.close()
 
 
-def split_rejection_probe(port, authority, credential, scenario, deadline_seconds=3.0):
-    """One POST, never retried; a reset is a failure even after readable headers.
+def split_rejection_probe(port, authority, credential, scenario, deadline_seconds=3.0,
+                          drain_seconds=0.25, drain_bytes=256 * 1024):
+    """Send exactly one POST, without retries, under one absolute deadline.
 
-    Headers and body are separate socket writes. Delayed-body cases use an
-    event wait, not a sleep/retry loop. Expect clients never send a body
-    before a 100 response (and can receive a final refusal instead).
+    These are configurable diagnostic expectations, NOT a claim that production
+    implements a 250ms/256KiB drain limit. RST never proves a successful refusal.
+    Only deliberately incomplete, over-budget uploads may report a separate
+    acceptable-forced-close outcome; complete-request failures stay failures.
     """
     import io
 
     started = time.perf_counter()
     deadline = started + deadline_seconds
-    framing, body, expect, body_delay = scenario
+    body = scenario.get('body')
+    expect = scenario.get('expect', False)
+    wait_continue = expect and not scenario.get('eager', False)
     lines = ['POST /changelang HTTP/1.1', 'Host: ' + authority,
              'Authorization: ' + credential, 'Origin: http://' + authority,
-             'Content-Type: application/x-www-form-urlencoded', 'Connection: close']
-    lines.extend(framing)
+             'Content-Type: application/x-www-form-urlencoded',
+             'Connection: keep-alive' if scenario.get('pipeline') else 'Connection: close']
+    lines.extend(scenario['framing'])
     if expect:
         lines.append('Expect: 100-continue')
-    wire = ('\r\n'.join(lines) + '\r\n\r\n').encode('ascii')
+    head = ('\r\n'.join(lines) + '\r\n\r\n').encode('ascii')
+    tail = (('GET /config HTTP/1.1\r\nHost: ' + authority +
+             '\r\nAuthorization: ' + credential + '\r\nConnection: close\r\n\r\n')
+            .encode('ascii') if scenario.get('pipeline') else b'')
+    # Entries are (absolute release time, bytes, kind); partial writes preserve
+    # their offset. select wakes for the next release, readability or writability.
+    events = [(started, head, 'header')]
+    body_events = []
+    if body is not None:
+        step = scenario.get('drip_interval', 0)
+        pieces = [body[i:i + 1] for i in range(len(body))] if step else [body]
+        body_events = [(started + scenario.get('delay', 0) + i * step, p, 'body')
+                       for i, p in enumerate(pieces)]
+    if not wait_continue:
+        events.extend(body_events)
+        if tail:
+            events.append((started, tail, 'pipeline'))
+    if scenario.get('eager') or tail:
+        # Make the eager/pipelined bytes genuinely in flight with the headers;
+        # otherwise a fast refusal could turn these into another no-body probe.
+        events = [(started, head + (body or b'') + tail, 'coalesced')]
     raw = bytearray()
-    transport = 'deadline'
-    body_sent = False
-    error = None
+    transport, error = 'deadline', None
+    body_sent = wire_sent = pipeline_sent = 0
+    saw_100 = False
     sock = None
+    event_index = event_offset = 0
+    read_eof = False
+    upload_error = False
     try:
-        sock = socket.create_connection(('127.0.0.1', port), timeout=deadline_seconds)
-        sock.settimeout(max(0.001, deadline - time.perf_counter()))
-        sock.sendall(wire)
-        send_at = time.perf_counter() + body_delay if body is not None and not expect else None
+        sock = socket.create_connection(('127.0.0.1', port),
+                                        timeout=max(0.001, deadline - time.perf_counter()))
+        sock.setblocking(False)
         while time.perf_counter() < deadline:
             now = time.perf_counter()
-            if send_at is not None and now >= send_at:
-                sock.settimeout(max(0.001, deadline - now))
-                sock.sendall(body)
-                body_sent = True
-                send_at = None
-            wait_until = min(deadline, send_at) if send_at is not None else deadline
-            readable, _, _ = select.select([sock], [], [], max(0, wait_until - time.perf_counter()))
-            if not readable:
-                continue
-            sock.settimeout(max(0.001, deadline - time.perf_counter()))
-            block = sock.recv(65536)
-            if not block:
-                transport = 'EOF'
+            pending = event_index < len(events)
+            if read_eof and not pending:
                 break
-            raw.extend(block)
-            # An Expect client waits for the final rejection, not a timer-based
-            # fallback upload. An actual interim 100 permits exactly one upload.
-            if expect and not body_sent and b'HTTP/1.1 100 ' in raw and body is not None:
-                sock.sendall(body)
-                body_sent = True
+            ready_to_send = pending and events[event_index][0] <= now
+            release = events[event_index][0] if pending else deadline
+            timeout = max(0, min(deadline, release if not ready_to_send else deadline) - now)
+            if read_eof and not ready_to_send:
+                # Windows select rejects three empty sets. This waits only for
+                # the next scheduled upload, not for a server/process retry.
+                import threading
+                threading.Event().wait(timeout)
+                continue
+            readable, writable, _ = select.select([] if read_eof else [sock],
+                                                  [sock] if ready_to_send else [], [], timeout)
+            if readable:
+                try:
+                    block = sock.recv(65536)
+                except BlockingIOError:
+                    block = None
+                if block == b'':
+                    # SHUT_WR is only a response-side FIN. Keep scheduled
+                    # uploads alive to exercise delayed/dripping request data.
+                    if not upload_error:
+                        transport = 'EOF'
+                    read_eof = True
+                if block:
+                    raw.extend(block)
+                    if len(raw) > 1024 * 1024:
+                        transport, error = 'response-limit', 'response exceeded 1MiB diagnostic cap'
+                        break
+                    saw_100 = bool(re.search(br'(?:^|\r\n)HTTP/1\.[01] 100 ', raw))
+                    if wait_continue and saw_100:
+                        events.extend((time.perf_counter(), p, kind) for _, p, kind in body_events)
+                        if tail:
+                            events.append((time.perf_counter(), tail, 'pipeline'))
+                        wait_continue = False
+            if writable and time.perf_counter() < deadline:
+                _, data, kind = events[event_index]
+                try:
+                    sent = sock.send(memoryview(data)[event_offset:])
+                except BlockingIOError:
+                    continue
+                except OSError as exc:
+                    # A peer reset while uploading must not skip draining bytes
+                    # already queued on the response side. Keep the captured
+                    # prefix and observe until EOF/deadline before classifying.
+                    transport, error = ('reset' if isinstance(exc, ConnectionResetError)
+                                        else 'socket-error'), str(exc)
+                    upload_error = True
+                    events.clear()
+                    event_index = event_offset = 0
+                    continue
+                if sent == 0:
+                    transport, error = 'socket-error', 'zero-byte send'
+                    break
+                wire_sent += sent
+                if kind == 'body':
+                    body_sent += sent
+                elif kind == 'pipeline':
+                    pipeline_sent += sent
+                elif kind == 'coalesced':
+                    # Count only the portion of this partial write in each
+                    # segment, not headers or trailing GET as POST body wire.
+                    end = event_offset + sent
+                    body_end = len(head) + len(body or b'')
+                    body_sent += max(0, min(end, body_end) - max(event_offset, len(head)))
+                    pipeline_sent += max(0, end - max(event_offset, body_end))
+                event_offset += sent
+                if event_offset == len(data):
+                    event_index += 1
+                    event_offset = 0
     except ConnectionResetError as exc:
         transport, error = 'reset', str(exc)
     except (socket.timeout, TimeoutError) as exc:
@@ -116,51 +194,125 @@ def split_rejection_probe(port, authority, credential, scenario, deadline_second
     finally:
         if sock is not None:
             sock.close()
+    elapsed = time.perf_counter() - started
+
+    class ResponseBuffer(io.BytesIO):
+        def close(self):
+            pass  # HTTPResponse closes its file after each framed response.
+
+    stream = ResponseBuffer(raw)
 
     class BufferedSocket:
         def makefile(self, mode):
-            return io.BytesIO(raw)
+            return stream
 
     status, headers, payload, complete = None, {}, b'', False
+    following_statuses = []
+    trailing_response_bytes = 0
     try:
         response = http.client.HTTPResponse(BufferedSocket())
-        response.begin()
+        response.begin()  # skips interim 100 responses
         status = response.status
         headers = dict((k.lower(), v) for k, v in response.getheaders())
         payload = response.read()
-        # A close-delimited message requires a clean EOF, not a deadline/reset.
         complete = (not response.will_close or 'content-length' in headers or
                     response.chunked or transport == 'EOF')
+        trailing_response_bytes = len(raw) - stream.tell()
+        while stream.tell() < len(raw):
+            following = http.client.HTTPResponse(BufferedSocket())
+            following.begin()
+            following_statuses.append(following.status)
+            following.read()
     except (http.client.HTTPException, OSError, ValueError) as exc:
         error = error or str(exc)
-    passed = (status == 403 and complete and transport == 'EOF' and
-              headers.get('x-kangle-csrf-rejected') == '1')
+    request_complete = (scenario.get('complete', True) and body is not None and
+                        body_sent == len(body))
+    # These are client observations, not proof of a server-side budget counter.
+    budget_candidate = body_sent >= drain_bytes
+    response_ok = (status == 403 and complete and
+                   headers.get('x-kangle-csrf-rejected') == '1' and
+                   not saw_100 and not trailing_response_bytes and
+                   elapsed < min(deadline_seconds, max(1.0, drain_seconds * 4)))
+    passed = response_ok and transport == 'EOF'
+    acceptable_forced_close = (not passed and response_ok and
+                               scenario.get('allow_forced', False) and
+                               not request_complete and budget_candidate and
+                               transport == 'reset')
+    outcome = ('complete-403-eof' if passed else 'budget-close-candidate'
+               if acceptable_forced_close else 'failure')
     return {'status': status, 'transport': transport, 'complete': complete,
-            'marker': headers.get('x-kangle-csrf-rejected'),
-            'elapsed_seconds': round(time.perf_counter() - started, 4),
-            'body_sent': body_sent, 'response_bytes': len(raw),
-            'payload_bytes': len(payload), 'passed': passed, 'error': error}
+            'marker': headers.get('x-kangle-csrf-rejected'), 'outcome': outcome,
+            'elapsed_seconds': round(elapsed, 4), 'body_sent': body_sent > 0,
+            'body_sent_bytes': body_sent,
+            'body_wire_bytes': len(body) if body is not None else 0,
+            'declared_payload_bytes': scenario.get('payload_bytes'),
+            'wire_bytes_sent': wire_sent, 'response_bytes': len(raw),
+            'payload_bytes': len(payload), 'saw_100': saw_100,
+            'request_complete': request_complete, 'budget_candidate': budget_candidate,
+            'pipeline_bytes_sent': pipeline_sent,
+            'following_response_observed': bool(following_statuses),
+            'following_execution_evidence': ('response-observed' if following_statuses
+                                             else 'not-observed'),
+            'trailing_response_bytes': trailing_response_bytes,
+            'following_response_statuses': following_statuses,
+            'passed': passed, 'acceptable_forced_close': acceptable_forced_close,
+            # Keep delivery distinct from later upload failures: a complete
+            # framed 403 followed by a write error is not response loss, but
+            # remains a strict failure above. Neither flag proves resource release.
+            'response_preserved': response_ok,
+            'response_fin_observed': read_eof,
+            'error': error}
 
 
-def run_split_rejection(port, authority, credential, repeats):
+def run_split_rejection(port, authority, credential, repeats, deadline_seconds=3.0,
+                        drain_seconds=0.25, drain_bytes=256 * 1024,
+                        allow_budget_close=False):
+    def cl(body, length=None, **options):
+        return dict(framing=['Content-Length: %d' % (len(body) if length is None else length)],
+                    body=body, **options)
+
+    def chunked(body, **options):
+        return dict(framing=['Transfer-Encoding: chunked'], body=body, **options)
+
+    over_wire = drain_bytes + 8192
+    extension_chunk = b'1;x=' + b'a' * 1000 + b'\r\nx\r\n'
+    extension_count = over_wire // len(extension_chunk) + 1
+    extension = extension_chunk * extension_count + b'0\r\n\r\n'
+    trailers = b'1\r\nx\r\n0\r\n' + (b'X-Pad: ' + b'a' * 1000 + b'\r\n') * (over_wire // 1000 + 1) + b'\r\n'
     scenarios = [
-        ('small-cl-split', (['Content-Length: 7'], b'lang=en', False, 0)),
-        ('small-cl-delayed', (['Content-Length: 7'], b'lang=en', False, 0.15)),
-        ('large-cl-64k-split', (['Content-Length: 65536'], b'x' * 65536, False, 0)),
-        ('expect-100-wait-final', (['Content-Length: 7'], b'lang=en', True, 0)),
-        ('chunked-split', (['Transfer-Encoding: chunked'], b'7\r\nlang=en\r\n0\r\n\r\n', False, 0)),
-        ('huge-cl-no-body', (['Content-Length: 1073741824'], None, False, 0)),
-        ('incomplete-body', (['Content-Length: 7'], b'lang=', False, 0)),
+        ('small-cl-split', cl(b'lang=en', payload_bytes=7)),
+        ('small-cl-delayed', cl(b'lang=en', delay=0.15, payload_bytes=7)),
+        ('large-cl-64k-split', cl(b'x' * 65536, payload_bytes=65536)),
+        ('expect-100-wait-final', cl(b'lang=en', expect=True, payload_bytes=7)),
+        ('expect-eager-body', cl(b'lang=en', expect=True, eager=True, payload_bytes=7)),
+        ('chunked-split', chunked(b'7\r\nlang=en\r\n0\r\n\r\n', payload_bytes=7)),
+        ('chunk-extension-wire-heavy', chunked(extension, payload_bytes=extension_count)),
+        ('chunk-trailers-wire-heavy', chunked(trailers, payload_bytes=1)),
+        ('pipeline-get-tail', cl(b'lang=en', pipeline=True, payload_bytes=7)),
+        ('huge-cl-no-body', cl(None, 1073741824, complete=False, allow_forced=True)),
+        ('incomplete-body', cl(b'lang=', 7, complete=False, allow_forced=True)),
+        ('slow-drip', cl(b'x' * 16, 1024, drip_interval=drain_seconds / 2,
+                         complete=False, allow_forced=True)),
+        ('over-budget-complete', cl(b'x' * (drain_bytes * 2), payload_bytes=drain_bytes * 2)),
+        ('over-budget-incomplete', cl(b'x' * (drain_bytes * 2), 1073741824,
+                                    complete=False, allow_forced=True)),
     ]
-    failures = 0
+    print('split rejection diagnostic thresholds (not production guarantees): ' + json.dumps({
+        'drain_seconds': drain_seconds, 'drain_wire_bytes': drain_bytes,
+        'client_absolute_deadline_seconds': deadline_seconds}), flush=True)
+    failures = passed = forced = 0
     for name, scenario in scenarios:
         for attempt in range(1, repeats + 1):
-            result = split_rejection_probe(port, authority, credential, scenario)
+            result = split_rejection_probe(port, authority, credential, scenario,
+                                           deadline_seconds, drain_seconds, drain_bytes)
             result.update(scenario=name, attempt=attempt)
             print('split rejection: ' + json.dumps(result, sort_keys=True), flush=True)
-            failures += not result['passed']
-    print('split rejection: %d/%d passed' % (len(scenarios) * repeats - failures,
-                                             len(scenarios) * repeats))
+            passed += result['passed']
+            forced += result['acceptable_forced_close']
+            failures += not (result['passed'] or
+                             (allow_budget_close and result['acceptable_forced_close']))
+    print('split rejection: %d strict passed, %d budget-close candidates, %d failures / %d samples' %
+          (passed, forced, failures, len(scenarios) * repeats))
     return 1 if failures else 0
 
 
@@ -171,9 +323,23 @@ def main():
                         help='run only bounded raw-socket split-upload refusal checks')
     parser.add_argument('--split-repeats', type=int, default=3,
                         help='independent POST samples per split scenario (default: 3)')
+    parser.add_argument('--split-deadline', type=float, default=3.0,
+                        help='absolute per-connection client deadline in seconds (default: 3)')
+    parser.add_argument('--split-drain-ms', type=float, default=250.0,
+                        help='diagnostic drain-time threshold, not production guarantee (default: 250)')
+    parser.add_argument('--split-drain-bytes', type=int, default=256 * 1024,
+                        help='diagnostic drain-wire threshold, not production guarantee (default: 262144)')
+    parser.add_argument('--allow-budget-close', action='store_true',
+                        help='accept separately-labelled budget-close candidates; strict by default')
     args = parser.parse_args()
     if not 1 <= args.split_repeats <= 20:
         parser.error('--split-repeats must be between 1 and 20')
+    if not 0 < args.split_drain_ms <= 60000:
+        parser.error('--split-drain-ms must be positive and at most 60000')
+    if not args.split_drain_ms / 1000 < args.split_deadline <= 120:
+        parser.error('--split-deadline must exceed the drain threshold and be at most 120')
+    if not 1024 <= args.split_drain_bytes <= 16 * 1024 * 1024:
+        parser.error('--split-drain-bytes must be between 1024 and 16777216')
     binary = str(pathlib.Path(args.binary).resolve(strict=True))
     tmp = tempfile.mkdtemp(prefix='kangle-form-csrf-')
     proc = None
@@ -212,7 +378,9 @@ def main():
         wait_for_port(port)
 
         if args.split_rejection:
-            return run_split_rejection(port, authority, credential, args.split_repeats)
+            return run_split_rejection(port, authority, credential, args.split_repeats,
+                                       args.split_deadline, args.split_drain_ms / 1000,
+                                       args.split_drain_bytes, args.allow_budget_close)
 
         status, page, _ = request(port, 'GET', '/config', authority, dict(auth))
         check(status == 200, 'GET /config', status)

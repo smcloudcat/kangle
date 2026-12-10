@@ -647,6 +647,7 @@ KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 	conf.admin_lock.Lock();
 	if (!checkManageLogin(rq)) {
 		conf.admin_lock.Unlock();
+		rq->sink->enable_rejection_close_drain();
 		char ips[MAXIPLEN];
 		rq->sink->get_peer_ip(ips, sizeof(ips));
 		klog(KLOG_WARNING, "[ADMIN_FAILED] %s %s\n", ips, rq->sink->data.raw_url.path);
@@ -656,20 +657,24 @@ KGL_RESULT stageHttpManage(KHttpRequest* rq) {
 	char ips[MAXIPLEN];
 	rq->sink->get_peer_ip(ips, sizeof(ips));
 	if (is_cross_site_manage_request(rq)) {
+		rq->sink->enable_rejection_close_drain();
 		klog(KLOG_WARNING, "[ADMIN_CROSS_SITE] %s %s\n", ips, rq->sink->data.raw_url.path);
 		return send_error2(rq, STATUS_FORBIDEN, "cross-site request to the admin port refused");
 	}
 	if (manage_action_requires_post(rq->sink->data.url->path) && rq->sink->data.meth != METH_POST) {
+		rq->sink->enable_rejection_close_drain();
 		return send_error2(rq, 405, "POST required for this management action");
 	}
 	if (manage_api_write_needs_csrf(rq) && manage_request_has_browser_metadata(rq) &&
 		!manage_csrf_token_ok(rq)) {
+		rq->sink->enable_rejection_close_drain();
 		// Only this pre-dispatch rejection is safe for the console to replay.
 		// A generic 403 may come from an already-dispatched business operation.
 		rq->response_header(_KS("X-Kangle-CSRF-Rejected"), _KS("1"));
 		return send_error2(rq, STATUS_FORBIDEN, "missing or invalid CSRF token");
 	}
 	if (manage_initial_password_blocks(rq)) {
+		rq->sink->enable_rejection_close_drain();
 		klog(KLOG_WARNING, "[ADMIN_INITIAL_PASSWORD] %s %s\n", ips, rq->sink->data.raw_url.path);
 		return send_error2(rq, STATUS_FORBIDEN,
 			"the administrator password is still the one generated at installation; "
