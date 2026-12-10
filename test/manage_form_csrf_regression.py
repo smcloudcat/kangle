@@ -2,6 +2,9 @@
 """Real-server checks for CSRF tokens on the native management forms.
 
 Usage: python test/manage_form_csrf_regression.py /absolute/path/to/kangle
+Optional --drain-resources runs held-open concurrent uploads and checks flushed
+server completion evidence; --split-rejection keeps strict transport diagnostics.
+Neither mode replaces the other or proves a hard realtime resource bound.
 Uses a private temporary installation, a dynamic loopback listener, throwaway
 basic credentials and no external network access.
 
@@ -19,6 +22,8 @@ Not proven: browser behaviour, script-disabled clients, and console UI flows.
 The helper rewrites form actions in script, so a browser with scripts disabled
 cannot submit these forms by design (fail closed).
 """
+import concurrent.futures
+import threading
 import argparse
 import base64
 import http.client
@@ -316,10 +321,64 @@ def run_split_rejection(port, authority, credential, repeats, deadline_seconds=3
     return 1 if failures else 0
 
 
+def run_drain_resource_waves(port, authority, credential):
+    """Held-open uploads: response delivery alone does not prove slot release.
+
+    Completion logs are checked separately, after the server has stopped/flushed.
+    Scheduling may admit fewer than 64 per wave; never assert exact admission.
+    """
+    def probe(barrier):
+        with socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
+            sock.settimeout(3)
+            barrier.wait(timeout=10)
+            head = ('POST /changelang HTTP/1.1\r\nHost: ' + authority +
+                    '\r\nAuthorization: ' + credential + '\r\nOrigin: http://' + authority +
+                    '\r\nContent-Length: 10000\r\nConnection: close\r\n\r\nx')
+            sock.sendall(head.encode('ascii'))
+            # Parse a framed response, rather than merely finding a marker in
+            # an arbitrary prefix. No request retry and no upload EOF are sent.
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            payload = response.read()
+            ok = (response.status == 403 and bool(payload) and
+                  response.getheader('X-Kangle-CSRF-Rejected') == '1' and
+                  response.getheader('Connection', '').lower() == 'close' and
+                  (response.length == 0 or response.chunked))
+            # Retain the peer write side beyond the native deadline so that
+            # client close cannot masquerade as timeout cancellation/release.
+            threading.Event().wait(0.6)
+            return ok
+
+    for wave in range(3):
+        barrier = threading.Barrier(80)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=80) as pool:
+            results = list(pool.map(probe, [barrier] * 80))
+        print('drain resource wave %d: %d/80 complete marked 403' %
+              (wave + 1, sum(results)), flush=True)
+        if not all(results):
+            raise AssertionError('incomplete refusal in resource wave')
+
+
+def check_drain_completion_log(path):
+    rows = re.findall(r'rejection drain reason=(\S+) wire=(\d+) elapsed_ms=(\d+)',
+                      path.read_text(errors='replace'))
+    print('drain resource completions: %d (deadline: %d)' %
+          (len(rows), sum(reason == 'deadline' for reason, _, _ in rows)), flush=True)
+    # More than two full caps over three waves supports repeated reuse, not
+    # exact admission or a hard realtime/resource upper-bound proof.
+    if len(rows) <= 128 or any(reason != 'deadline' for reason, _, _ in rows):
+        raise AssertionError('insufficient held-open deadline completion evidence')
+    if any(int(wire) > 256 * 1024 for _, wire, _ in rows):
+        raise AssertionError('wire drain budget exceeded')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary')
-    parser.add_argument('--split-rejection', action='store_true',
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--drain-resources', action='store_true',
+                       help='run three held-open 80-connection waves and verify completion logs')
+    modes.add_argument('--split-rejection', action='store_true',
                         help='run only bounded raw-socket split-upload refusal checks')
     parser.add_argument('--split-repeats', type=int, default=3,
                         help='independent POST samples per split scenario (default: 3)')
@@ -374,13 +433,30 @@ def main():
                 raise AssertionError('%s%s' % (label, (': ' + str(detail)) if detail != '' else ''))
             checks += 1
 
-        proc = start_server(executable, root)
+        proc = start_server(executable, root, debug=args.drain_resources)
         wait_for_port(port)
 
-        if args.split_rejection:
-            return run_split_rejection(port, authority, credential, args.split_repeats,
-                                       args.split_deadline, args.split_drain_ms / 1000,
-                                       args.split_drain_bytes, args.allow_budget_close)
+        if args.drain_resources or args.split_rejection:
+            initial_config = config.read_bytes()
+            if args.drain_resources:
+                run_drain_resource_waves(port, authority, credential)
+                result = 0
+            else:
+                result = run_split_rejection(port, authority, credential, args.split_repeats,
+                                            args.split_deadline, args.split_drain_ms / 1000,
+                                            args.split_drain_bytes, args.allow_budget_close)
+            # Read through management first, to synchronize past request dispatch
+            # before checking the private on-disk configuration for side effects.
+            status, _, _ = request(port, 'GET', '/config', authority, auth)
+            check(status == 200, 'management remains responsive after refusal probes')
+            check(config.read_bytes() == initial_config, 'refusal probes did not mutate configuration')
+            if args.drain_resources:
+                stop_server(proc, executable)
+                proc._kangle_log.close()
+                proc = None
+                check_drain_completion_log(root / 'console.log')
+            print('post-probe responsiveness/configuration: %d checks passed' % checks)
+            return result
 
         status, page, _ = request(port, 'GET', '/config', authority, dict(auth))
         check(status == 200, 'GET /config', status)
@@ -487,10 +563,13 @@ def main():
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-def start_server(executable, root):
+def start_server(executable, root, debug=False):
     import subprocess
     log = open(str(root / 'console.log'), 'wb')
-    proc = subprocess.Popen([str(executable), '-n', '-g'], cwd=str(root),
+    command = [str(executable), '-n', '-g']
+    if debug:
+        command.extend(['-d', '5'])
+    proc = subprocess.Popen(command, cwd=str(root),
                             stdout=log, stderr=log)
     proc._kangle_log = log  # closed by stop_server's caller
     return proc
