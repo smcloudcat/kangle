@@ -244,6 +244,7 @@ void on_admin_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 		conf.auth_type = KHttpAuth::parseType(attr["auth_type"].c_str());
 		conf.admin_passwd = attr["password"];
 		explode(attr["admin_ips"].c_str(), '|', conf.admin_ips);
+		explode(attr["manage_host"].c_str(), '|', conf.manage_host);
 		//change_admin_password_crypt_type();
 		break;
 	default:

@@ -523,6 +523,8 @@ def main():
                        help='run three held-open 80-connection waves and verify completion logs')
     modes.add_argument('--split-rejection', action='store_true',
                         help='run only bounded raw-socket split-upload refusal checks')
+    modes.add_argument('--manage-host', action='store_true',
+                       help='verify the optional manage_host allowlist (DNS rebinding gate)')
     parser.add_argument('--split-repeats', type=int, default=3,
                         help='independent POST samples per split scenario (default: 3)')
     parser.add_argument('--split-deadline', type=float, default=3.0,
@@ -567,11 +569,13 @@ def main():
         config = root / 'etc' / 'config.xml'
         config.write_text('''<config><worker_thread>2</worker_thread><auth_delay>0</auth_delay>
 <listen ip="127.0.0.1" port="%d" type="manage"/>
-<admin user="%s" password="%s" auth_type="basic" crypt="plain" admin_ips="127.0.0.1"/>
+<admin user="%s" password="%s" auth_type="basic" crypt="plain" admin_ips="127.0.0.1"%s/>
 <lang>cn</lang>
 <cache default="0" memory="0" disk="0"/>
 <request action="allow"/><response action="allow"/>
-</config>''' % (port, user, password), encoding='utf-8')
+</config>''' % (port, user, password,
+               '' if not args.manage_host else
+               ' manage_host="admin.example.test"'), encoding='utf-8')
         executable = copy_server(binary, str(root / 'bin'))
         authority = 'localhost:%d' % port
         origin = 'http://localhost:%d' % port
@@ -589,6 +593,38 @@ def main():
         proc = start_server(executable, root,
                             debug=args.drain_resources or args.split_debug)
         wait_for_port(port)
+
+        if args.manage_host:
+            # DNS rebinding needs an attacker-controlled Host that still passes
+            # the same-origin check, so the gate must reject the authority before
+            # credentials are examined. Local names stay valid for loopback tools.
+            allowlisted = 'admin.example.test:%d' % port
+            status, page, _ = request(port, 'GET', '/config', allowlisted, auth)
+            check(status == 200, 'allowlisted authority can read the configuration', status)
+            text = page.decode('utf-8', 'replace')
+            match = re.search(r"var t='([^']+)'", text)
+            check(match is not None, 'allowlisted page still issues a token')
+            token = match.group(1)
+            status, _, _ = request(port, 'GET', '/config',
+                                   'evil.example.test:%d' % port, auth)
+            check(status == 401, 'unknown authority refused before credentials', status)
+            status, _, _ = request(port, 'GET', '/config', authority, auth)
+            check(status == 200, 'local authority stays usable', status)
+            form = urlencode({'lang': 'en'}).encode('ascii')
+            hostile = dict(auth)
+            hostile['Origin'] = 'http://evil.example.test:%d' % port
+            hostile['Content-Type'] = 'application/x-www-form-urlencoded'
+            status, _, _ = request(port, 'POST', '/changelang?_csrf=' + token,
+                                   'evil.example.test:%d' % port, hostile, form)
+            check(status == 401, 'unknown authority cannot write even with a valid token', status)
+            status, _, _ = request(port, 'POST', '/changelang?_csrf=' + token,
+                                   allowlisted,
+                                   dict(auth, **{'Origin': 'http://admin.example.test:%d' % port,
+                                                 'Content-Type': 'application/x-www-form-urlencoded'}),
+                                   form)
+            check(status in (200, 302), 'allowlisted authority can still submit', status)
+            print('manage host allowlist: %d checks passed' % checks)
+            return 0
 
         if args.drain_resources or args.split_rejection:
             initial_config = config.read_bytes()

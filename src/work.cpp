@@ -543,8 +543,9 @@ static bool is_cross_site_manage_request(KHttpRequest* rq) {
 // Deliberately scoped migration: read pages stay GET; these runtime/configuration
 // mutations require POST for both browser and headerless Basic-auth clients.
 // This supplements (does not replace) the same-origin browser check above.
-// TODO: add a session-bound CSRF token once the native/Basic-auth session
-// lifecycle is defined; POST alone is not a complete CSRF defense.
+// Browser-originated requests additionally need a signed CSRF token (header for
+// fetch/JSON callers, `_csrf` in the action URL for native forms); headerless
+// Basic-auth automation stays exempt so scripts and monitoring keep working.
 static bool manage_action_requires_post(const char* path) {
 	static const char* actions[] = {
 		"/reboot", "/reboot_submit", "/clean_all_cache", "/scan_disk_cache.km",

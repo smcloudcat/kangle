@@ -1486,10 +1486,33 @@ void KHttpManage::parsePostData() {
  * DNS rebinding: both can name an attacker-controlled domain. KUrl stores
  * IPv6 hosts without brackets. Do not resolve DNS or trust forwarded headers.
  * Other authorities (including reverse proxies) must authenticate normally;
- * a configurable management-domain allowlist is a separate future contract. */
+ * see manage_host_allowed below for the explicit allowlist contract. */
 static bool manage_passwordless_host(const char* host) {
 	return host != NULL && (strcmp(host, "127.0.0.1") == 0 ||
 		strcmp(host, "::1") == 0 || strcasecmp(host, "localhost") == 0);
+}
+/* DNS rebinding defeats a same-origin comparison, because the attacker's page
+ * controls both Origin and Host. The only durable fix is an explicit list of
+ * authorities this listener is published under (config attribute `manage_host`,
+ * pipe separated). The list is empty by default, which preserves the historical
+ * "any authority after authentication" behaviour; fixed local names stay valid
+ * so loopback tooling and the passwordless shortcut keep working. */
+static bool manage_host_allowed(const char* host) {
+	if (conf.manage_host.empty()) {
+		return true;
+	}
+	if (manage_passwordless_host(host)) {
+		return true;
+	}
+	if (host == NULL) {
+		return false;
+	}
+	for (auto&& allowed : conf.manage_host) {
+		if (strcasecmp(host, allowed.c_str()) == 0) {
+			return true;
+		}
+	}
+	return false;
 }
 bool checkManageLogin(KHttpRequest* rq) {
 	kgl_str_t result;
@@ -1502,6 +1525,11 @@ bool checkManageLogin(KHttpRequest* rq) {
 		return true;
 	}
 #endif
+	// A configured allowlist is enforced before authentication: an unknown
+	// authority must not be able to reach the credential check at all.
+	if (!manage_host_allowed(rq->sink->data.raw_url.host)) {
+		return false;
+	}
 	char ips[MAXIPLEN];
 	rq->sink->get_peer_ip(ips, sizeof(ips));
 	if (strcmp(ips, "127.0.0.1") != 0) {

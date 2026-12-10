@@ -267,6 +267,11 @@ public:
 	KString admin_passwd;
 	KString admin_user;
 	std::vector<KString> admin_ips;
+	// Optional management Host allowlist. Empty keeps the historical behaviour
+	// where any authority may reach the admin listener; when set, only these
+	// authorities (plus fixed local names) are accepted, which is the only
+	// available defence against DNS rebinding for this listener.
+	std::vector<KString> manage_host;
 	/////////////////////////////////////////////////////////
 	//以下是配置的编译结果，每次配置文件更改，都要重新生成
 	KTimeMatch diskWorkTime;

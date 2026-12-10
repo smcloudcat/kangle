@@ -597,6 +597,7 @@ void clean_config() {
 	kaccess[1] = nullptr;
 
 	conf.admin_ips.clear();
+	conf.manage_host.clear();
 	conf.admin_passwd.clear();
 	conf.admin_user.clear();
 	for (auto it = conf.services.begin(); it != conf.services.end(); ++it) {
