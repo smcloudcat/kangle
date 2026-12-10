@@ -241,7 +241,11 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(KANGLE_SQLITE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/sqlite" CACHE PATH
         "Windows x64 shared SQLite SDK")
 endif()
-if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${KANGLE_SQLITE_ROOT}/SQLite3Config.cmake")
+# The config file is tracked but the SDK payload next to it is not, so a fresh
+# clone must not take this branch: it would load an imported target whose
+# INTERFACE_INCLUDE_DIRECTORIES point at a directory that does not exist.  Require
+# the header as well and let the third_party fallback below handle a bare clone.
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${KANGLE_SQLITE_ROOT}/SQLite3Config.cmake" AND EXISTS "${KANGLE_SQLITE_ROOT}/include/sqlite3.h")
     set(SQLite3_DIR "${KANGLE_SQLITE_ROOT}")
     find_package(SQLite3 CONFIG REQUIRED)
     set(KANGLE_SHARED_SQLITE ON)
