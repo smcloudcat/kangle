@@ -682,6 +682,48 @@ def main():
             status, _, _ = request(port, 'GET', '/config',
                                    'sub.example.test:%d' % port, auth)
             check(status == 200, 'entry submitted with a port still matches', status)
+            # The console edits policy and credentials independently: a submit
+            # without a password must update admin_ips/manage_host and leave the
+            # stored credential byte-for-byte untouched. The allowlist now holds
+            # only sub.example.test, so drive this from that authority.
+            current = 'sub.example.test:%d' % port
+            policy_post = dict(auth, **{'Origin': 'http://sub.example.test:%d' % port,
+                                        'Content-Type': 'application/x-www-form-urlencoded'})
+            before = config.read_text(encoding='utf-8')
+            policy_only = urlencode({'auth_type': 'basic', 'admin_ips': '127.0.0.1',
+                                     'manage_host': 'admin.example.test|policy.example.test'}
+                                    ).encode('ascii')
+            status, _, _ = request(port, 'POST', '/configsubmit?item=6&_csrf=' + token,
+                                   current, policy_post, policy_only)
+            check(status in (200, 302), 'policy-only submit accepted', status)
+            stored = config.read_text(encoding='utf-8')
+            check('admin.example.test|policy.example.test' in stored,
+                  'policy-only submit stored the allowlist', stored[-200:])
+            check('password="%s"' % password in stored,
+                  'policy-only submit left the password unchanged', stored[-200:])
+            check('password="%s"' % password in before, 'fixture sanity: password on disk')
+            status, _, _ = request(port, 'GET', '/config',
+                                   'policy.example.test:%d' % port, auth)
+            check(status == 200, 'policy-only entry takes effect', status)
+            # The allowlist now holds policy.example.test; keep driving from a
+            # host that is still allowed.
+            current = 'policy.example.test:%d' % port
+            policy_post = dict(auth, **{'Origin': 'http://policy.example.test:%d' % port,
+                                        'Content-Type': 'application/x-www-form-urlencoded'})
+            bad_policy = urlencode({'auth_type': 'basic', 'admin_ips': '127.0.0.1',
+                                    'manage_host': "bad'host"}).encode('ascii')
+            _, body, _ = request(port, 'POST', '/configsubmit?item=6&_csrf=' + token,
+                                 current, policy_post, bad_policy)
+            check(b'manage_host accepts only' in body,
+                  'policy-only invalid allowlist is rejected', body[:120])
+            check('admin.example.test|policy.example.test' in
+                  config.read_text(encoding='utf-8'),
+                  'policy-only rejection did not overwrite the configuration')
+            empty_submit = urlencode({'auth_type': 'basic'}).encode('ascii')
+            _, body, _ = request(port, 'POST', '/configsubmit?item=6&_csrf=' + token,
+                                 current, policy_post, empty_submit)
+            check(b'password' in body.lower(),
+                  'policy-only submit without policy fields is refused', body[:160])
             print('manage host allowlist: %d checks passed' % checks)
             return 0
 

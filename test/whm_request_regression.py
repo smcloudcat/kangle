@@ -187,6 +187,18 @@ void parse_text(KUrlValue& uv,const char* text){auto p=strdup(text);assert(uv.pa
                     count += 1
             self.assertNotRegex(text, r'(?:[?&]|URLSearchParams.*)(?:password|admin_passwd)=', str(path))
         self.assertGreaterEqual(count, 6)
+        # Management policy is exposed by the real WHM config endpoint, and the
+        # write path normalises it before the admin node is updated. The exact
+        # statement shape lives in the real-server CSRF/allowlist regression;
+        # here only the ordering that makes the check meaningful is asserted.
+        core_source = (WHM / 'WhmCore.cpp').read_text()
+        manage_source = (ROOT / 'src/KHttpManage.cpp').read_text()
+        self.assertIn('sl->add("manage_host", hosts.str())', core_source)
+        self.assertIn('sl->add("auth_type", KHttpAuth::buildType(conf.auth_type))', core_source)
+        admin_update = manage_source.index('kconfig::update("admin"')
+        validates_host = manage_source.index('parseManageHostList', admin_update - 4000)
+        self.assertLess(validates_host, admin_update,
+                        'manage_host must be validated before the admin node is written')
         # All exported core targets are represented by the real parse_call table.
         core = (WHM / 'WhmCore.h').read_text()
         for call in ET.parse(ROOT / 'webadmin/core.whm').getroot().findall('call'):

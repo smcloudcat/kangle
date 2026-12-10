@@ -667,6 +667,25 @@ int WhmCore::call_change_admin_password(const char* call_name, const char* event
 		admin_ips = ips.str();
 	}
 	attributes.emplace("admin_ips"_CS, admin_ips);
+	// Omission preserves the current policy; an explicitly empty list clears it.
+	std::vector<KString> hosts;
+	auto manage_host = uv->getx("manage_host");
+	if (manage_host) {
+		if (!parseManageHostList(uv->get("manage_host"), hosts)) {
+			ctx->setStatus("manage_host accepts only host names or addresses, optionally followed by :port");
+			return WHM_PARAM_ERROR;
+		}
+	} else {
+		hosts = conf.manage_host;
+	}
+	KStringBuf host_list;
+	for (auto&& host : hosts) {
+		if (!host_list.empty()) {
+			host_list << "|";
+		}
+		host_list << host;
+	}
+	attributes.emplace("manage_host"_CS, host_list.str());
 	return config_result(kconfig::update("admin"_CS, 0, nullptr, &attributes,
 		kconfig::EvUpdate | kconfig::FlagCreate), ctx);
 }
@@ -1245,6 +1264,15 @@ int WhmCore::call_config(const char* call_name, const char* event_type, WhmConte
 			s << conf.admin_ips[i] << "|";
 		}
 		sl->add("admin_ips", s.str());
+		sl->add("auth_type", KHttpAuth::buildType(conf.auth_type));
+		KStringBuf hosts;
+		for (auto&& host : conf.manage_host) {
+			if (!hosts.empty()) {
+				hosts << "|";
+			}
+			hosts << host;
+		}
+		sl->add("manage_host", hosts.str());
 	}
 	conf.admin_lock.Unlock();
 	return WHM_OK;

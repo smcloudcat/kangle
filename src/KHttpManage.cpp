@@ -276,9 +276,79 @@ bool killProcess(KString process, KString user, int pid) {
 bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 	auto admin_passwd = url->attribute["password"];
 	if (admin_passwd.empty()) {
-		errMsg = "change auth_type must reset password.please enter admin password";
-		return false;
+		// The console config form may update the non-secret management policy
+		// without forcing a password rotation. kconfig::update replaces the
+		// whole attribute set, so start from the stored node and only override
+		// what the form actually sent; otherwise the credentials are erased.
+		KXmlAttribute policy;
+		int current_auth = 0;
+		conf.admin_lock.Lock();
+		policy.emplace("user", conf.admin_user);
+		policy.emplace("password", conf.admin_passwd);
+		policy.emplace("auth_type", KHttpAuth::buildType(conf.auth_type));
+		policy.emplace("crypt", buildCryptType(conf.passwd_crypt));
+		current_auth = conf.auth_type;
+		KString current_ips, current_hosts;
+		for (size_t i = 0; i < conf.admin_ips.size(); i++) {
+			if (i > 0) current_ips += "|";
+			current_ips += conf.admin_ips[i];
+		}
+		for (size_t i = 0; i < conf.manage_host.size(); i++) {
+			if (i > 0) current_hosts += "|";
+			current_hosts += conf.manage_host[i];
+		}
+		conf.admin_lock.Unlock();
+		policy.emplace("admin_ips", current_ips);
+		policy.emplace("manage_host", current_hosts);
+		// Refuse only an actual credential change: the form round-trips the
+		// displayed values, and those must not need a password.
+		auto type_it = url->attribute.find(KString("auth_type"));
+		if (type_it != url->attribute.end() &&
+			KHttpAuth::parseType(type_it->second.c_str()) != current_auth) {
+			errMsg = "changing admin user or auth_type requires an admin password";
+			return false;
+		}
+		auto user_it = url->attribute.find(KString("user"));
+		if (user_it != url->attribute.end() && !user_it->second.empty() &&
+			strcmp(user_it->second.c_str(), policy["user"].c_str()) != 0) {
+			errMsg = "changing admin user or auth_type requires an admin password";
+			return false;
+		}
+		auto ips_it = url->attribute.find(KString("admin_ips"));
+		auto policy_host = url->attribute.find(KString("manage_host"));
+		if (ips_it == url->attribute.end() && policy_host == url->attribute.end()) {
+			// Nothing to change: refuse instead of rewriting the node unchanged.
+			errMsg = "an admin password or management policy must be set";
+			return false;
+		}
+		if (ips_it != url->attribute.end()) {
+			policy.erase(KString("admin_ips"));
+			policy.emplace("admin_ips", ips_it->second);
+		}
+		if (policy_host != url->attribute.end()) {
+			std::vector<KString> hosts;
+			if (!parseManageHostList(policy_host->second, hosts)) {
+				errMsg = "manage_host accepts only host names or addresses, optionally followed by :port";
+				return false;
+			}
+			KString normalized;
+			for (size_t i = 0; i < hosts.size(); i++) {
+				if (i > 0) {
+					normalized += "|";
+				}
+				normalized += hosts[i];
+			}
+			policy.erase(KString("manage_host"));
+			policy.emplace("manage_host", normalized);
+		}
+		if (kconfig::update("admin"_CS, 0, nullptr, &policy,
+			kconfig::EvUpdate | kconfig::FlagCreate) != kconfig::KConfigResult::Success) {
+			errMsg = "failed to save administrator configuration";
+			return false;
+		}
+		return true;
 	}
+	// A password is present: preserve the existing credential update path.
 	auto host_it = url->attribute.find(KString("manage_host"));
 	if (host_it != url->attribute.end()) {
 		std::vector<KString> hosts;
