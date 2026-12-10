@@ -110,6 +110,7 @@
  LANG_ADMIN_USER="管理員用戶名"
  LANG_ADMIN_PASS="管理員密碼"
  LANG_ADMIN_IPS="允許登入IP(以|分隔各個IP)"
+ LANG_ADMIN_HOSTS="允許存取管理口的網域(以|分隔，留空不限制，用於防DNS重綁定)"
  LANG_EDIT="修改"
  LANG_ACSERVER="加速伺服器"
  LANG_WRITE_BACK="回寫資料"

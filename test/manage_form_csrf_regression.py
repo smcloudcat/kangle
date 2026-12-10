@@ -623,6 +623,38 @@ def main():
                                                  'Content-Type': 'application/x-www-form-urlencoded'}),
                                    form)
             check(status in (200, 302), 'allowlisted authority can still submit', status)
+
+            # Admin page round-trip: the field is normalised on submit and an
+            # invalid value is refused without touching the stored configuration.
+            status, page, _ = request(port, 'GET', '/config?item=6', allowlisted, auth)
+            check(status == 200 and b'name=manage_host' in page and
+                  b'admin.example.test' in page,
+                  'admin page exposes the host allowlist', status)
+            post = dict(auth, **{'Origin': 'http://admin.example.test:%d' % port,
+                                 'Content-Type': 'application/x-www-form-urlencoded'})
+            update = urlencode({'user': user, 'password': password,
+                                'auth_type': 'basic', 'admin_ips': '127.0.0.1',
+                                'manage_host': ' EVIl.example.test || admin.example.test '}
+                               ).encode('ascii')
+            status, _, _ = request(port, 'POST', '/configsubmit?item=6&_csrf=' + token,
+                                   allowlisted, post, update)
+            check(status in (200, 302), 'allowlist update accepted', status)
+            stored = config.read_text(encoding='utf-8')
+            check('evil.example.test|admin.example.test' in stored,
+                  'allowlist stored normalised', stored[-200:])
+            status, _, _ = request(port, 'GET', '/config',
+                                   'evil.example.test:%d' % port, auth)
+            check(status == 200, 'newly allowed authority takes effect', status)
+            bad = urlencode({'user': user, 'password': password, 'auth_type': 'basic',
+                             'admin_ips': '127.0.0.1',
+                             'manage_host': "bad'host"}).encode('ascii')
+            _, body, _ = request(port, 'POST', '/configsubmit?item=6&_csrf=' + token,
+                                 allowlisted, post, bad)
+            check(b'manage_host accepts only' in body,
+                  'invalid allowlist is rejected', body[:120])
+            check('evil.example.test|admin.example.test' in
+                  config.read_text(encoding='utf-8'),
+                  'rejected value did not overwrite the configuration')
             print('manage host allowlist: %d checks passed' % checks)
             return 0
 

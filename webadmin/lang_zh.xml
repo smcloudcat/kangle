@@ -109,6 +109,7 @@
  LANG_ADMIN_USER="管理员用户名"
  LANG_ADMIN_PASS="管理员密码"
  LANG_ADMIN_IPS="允许登录IP(以|分隔各个IP)"
+ LANG_ADMIN_HOSTS="允许访问管理口的域名(以|分隔，留空不限制，用于防DNS重绑定)"
  LANG_EDIT="修改"
  LANG_ACSERVER="加速服务器"
  LANG_WRITE_BACK="回写数据"

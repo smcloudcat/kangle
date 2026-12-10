@@ -271,11 +271,58 @@ bool killProcess(KString process, KString user, int pid) {
 	xfree(name);
 	return true;
 }
+/* Normalise the admin page's Host allowlist so the stored value is exactly what
+ * the comparison uses: lower-case, pipe separated, no empty entries. Reject
+ * anything that could not be a Host (quotes, spaces, control characters), which
+ * also keeps the echoed value safe. An empty result disables the gate. */
+static bool normalize_manage_host(const KString& input, KString& out) {
+	std::vector<std::string> parts;
+	std::string part;
+	const char* p = input.c_str();
+	for (;; ++p) {
+		char c = *p;
+		if (c == '\0' || c == '|' || c == ',') {
+			if (!part.empty()) {
+				parts.push_back(part);
+				part.clear();
+			}
+			if (c == '\0') {
+				break;
+			}
+			continue;
+		}
+		if (c == ' ' || c == '\t') {
+			continue;
+		}
+		if (!(isalnum((unsigned char)c) || c == '.' || c == '-' || c == '_' || c == ':')) {
+			return false;
+		}
+		part += (char)tolower((unsigned char)c);
+	}
+	KString joined;
+	for (size_t i = 0; i < parts.size(); ++i) {
+		if (i > 0) {
+			joined += "|";
+		}
+		joined += parts[i].c_str();
+	}
+	out = joined;
+	return true;
+}
 bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 	auto admin_passwd = url->attribute["password"];
 	if (admin_passwd.empty()) {
 		errMsg = "change auth_type must reset password.please enter admin password";
 		return false;
+	}
+	auto host_it = url->attribute.find(KString("manage_host"));
+	if (host_it != url->attribute.end()) {
+		KString normalized;
+		if (!normalize_manage_host((*host_it).second, normalized)) {
+			errMsg = "manage_host accepts only host names or addresses separated by |";
+			return false;
+		}
+		(*host_it).second = normalized;
 	}
 	if (kconfig::update("admin"_CS, 0, nullptr, &url->attribute,
 		kconfig::EvUpdate | kconfig::FlagCreate) != kconfig::KConfigResult::Success) {
@@ -722,6 +769,14 @@ bool KHttpManage::config() {
 		s << "" << LANG_ADMIN_IPS << ":<input name=admin_ips value='";
 		for (i = 0; i < conf.admin_ips.size(); i++) {
 			s << conf.admin_ips[i] << "|";
+		}
+		s << "'><br>";
+		s << LANG_ADMIN_HOSTS << ":<input name=manage_host value='";
+		for (i = 0; i < conf.manage_host.size(); i++) {
+			if (i > 0) {
+				s << "|";
+			}
+			s << KHtmlAttrValue(conf.manage_host[i]);
 		}
 		s << "'><br>";
 	}

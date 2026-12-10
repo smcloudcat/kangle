@@ -109,6 +109,7 @@
  LANG_ADMIN_USER="admin user"
  LANG_ADMIN_PASS="admin password"
  LANG_ADMIN_IPS="ips allowed to login for admin(use `|` to split each ip)"
+ LANG_ADMIN_HOSTS="host names allowed to reach the admin listener (split by `|`; empty means unrestricted; guards against DNS rebinding)"
  LANG_EDIT="edit"
  LANG_ACSERVER="server"
  LANG_WRITE_BACK="wback"

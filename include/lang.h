@@ -125,6 +125,7 @@
 #define LANG_ADMIN_USER   klang["LANG_ADMIN_USER"] 
 #define LANG_ADMIN_PASS   klang["LANG_ADMIN_PASS"] 
 #define LANG_ADMIN_IPS   klang["LANG_ADMIN_IPS"] 
+#define LANG_ADMIN_HOSTS klang["LANG_ADMIN_HOSTS"]
 #define LANG_EDIT   klang["LANG_EDIT"] 
 #define LANG_ACSERVER   klang["LANG_ACSERVER"] 
 #define LANG_VHS		klang["LANG_VHS"]
