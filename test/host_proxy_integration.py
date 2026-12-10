@@ -59,15 +59,26 @@ def run(binary):
                     f.write(cfg)
                 with open(root+'/console.log', 'wb') as log:
                     proc = subprocess.Popen([executable, '-n', '-g'], stdout=log, stderr=log)
-                for _ in range(100):
+                # A listening socket is not a ready server: until the vhost
+                # table is published a request is answered 400 "host not found".
+                # Probe a configured vhost instead of only connecting, or the
+                # first assertion races the startup config load on Linux.
+                deadline = time.monotonic() + 15
+                while True:
+                    assert proc.poll() is None, 'server exited: '+root
                     try:
-                        socket.create_connection(('127.0.0.1', port), timeout=.1).close()
-                        break
+                        probe = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+                        probe.request('GET', '/probe.txt', headers={'Host': 'other.test'})
+                        ready = probe.getresponse()
+                        ready_body = ready.read()
+                        probe.close()
+                        if ready.status == 200 and ready_body == b'local':
+                            break
                     except OSError:
-                        assert proc.poll() is None, 'server exited: '+root
-                        time.sleep(.05)
-                else:
-                    raise AssertionError('server did not start: '+root)
+                        pass
+                    if time.monotonic() >= deadline:
+                        raise AssertionError('server did not become ready: '+root)
+                    time.sleep(.05)
                 def request(host, target_port=port):
                     conn = http.client.HTTPConnection('127.0.0.1', target_port, timeout=5)
                     conn.request('GET', '/probe.txt?source=1', headers={'Host': host+':'+str(port)})

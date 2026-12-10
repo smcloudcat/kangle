@@ -22,7 +22,7 @@ endif()
 # ZLIB_LIBRARY_RELEASE, /DPCRE2_STATIC).  Defaults to deps/windows-x64 when that
 # SDK is present; an explicit -DKANGLE_DEPS_ROOT still takes precedence.
 set(KANGLE_DEPS_ROOT "" CACHE PATH "Prebuilt dependency SDK root holding include/ and lib/")
-if (NOT KANGLE_DEPS_ROOT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/windows-x64/include")
+if (WIN32 AND NOT KANGLE_DEPS_ROOT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/windows-x64/include")
     set(KANGLE_DEPS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/windows-x64" CACHE PATH
         "Prebuilt dependency SDK root holding include/ and lib/" FORCE)
 endif()
