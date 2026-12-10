@@ -5,6 +5,14 @@ set(KANGLE_VERSION "3.6.0")
 set(CPACK_PACKAGE_VERSION ${KANGLE_VERSION})
 set(KANGLE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(CMAKE_CXX_STANDARD 17)
+# Sources are UTF-8 and several comments contain multi-byte characters. Without
+# /utf-8 MSVC decodes them as the local ANSI code page, where a trailing 0x5C
+# byte is read as a line continuation and swallows the following preprocessor
+# directive (observed as C1070 "#if/#endif mismatch" in KAcserverManager.h on a
+# clean configure under code page 936). Keep this before any target is declared.
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
 
 file(GLOB KANGLE_SOURCE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
