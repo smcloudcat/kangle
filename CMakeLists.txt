@@ -441,8 +441,9 @@ install(FILES
      ${KANGLE_DIR}/include/ksapi.h 
      ${KANGLE_DIR}/kasync/include/kfeature.h    
      ${KANGLE_DIR}/kasync/include/kforwin32.h     
-     ${KANGLE_DIR}/kasync/include/kasync_config.h
-     ${KANGLE_DIR}/khttpd/include/khttp.h   
+     # The two generated headers now come from their build trees, not the sources.
+     ${KASYNC_CONFIG_HEADER}
+     ${KHTTPD_CONFIG_HEADER}
      TYPE INCLUDE)
 install(DIRECTORY
     ${KANGLE_DIR}/webadmin/

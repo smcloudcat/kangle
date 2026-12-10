@@ -6,4 +6,6 @@
 	url = https://github.com/smcloudcat/khttpd
 [submodule "kasync"]
 	path = kasync
-	url = https://github.com/netcccyun/kasync
+	# Fork of netcccyun/kasync, same reason as khttpd: the pinned commit only
+	# exists here (generated header moved out of the source tree).
+	url = https://github.com/smcloudcat/kasync
