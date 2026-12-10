@@ -197,6 +197,13 @@ namespace kangle {
 				return kgl_connection_too_many;
 			}
 			ip_lock.Lock();
+			// Closing an idle connection is asynchronous. Re-check the count
+			// after reacquiring the lock so concurrent accepts cannot all pass
+			// merely because one or more closes were scheduled.
+			if (total_connect >= max) {
+				ip_lock.Unlock();
+				return kgl_connection_too_many;
+			}
 		}
 		kgl_connection_result success_result = kgl_connection_success;
 		if (conf.keep_alive_count > 0 && total_connect >= conf.keep_alive_count) {
