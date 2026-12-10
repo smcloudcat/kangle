@@ -3,3 +3,5 @@
 /bin64
 /build
 /cache
+__pycache__/
+/.workbuddy/

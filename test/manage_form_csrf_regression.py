@@ -6,6 +6,17 @@ Offline: python test/manage_form_csrf_regression.py --selftest (no binary needed
 Optional --drain-resources runs held-open concurrent uploads and checks flushed
 server completion evidence; --split-rejection keeps strict transport diagnostics.
 Neither mode replaces the other or proves a hard realtime resource bound.
+
+--split-policy selects the split-rejection pass rule and never changes the
+probe observations:
+  strict   (default) a complete framed refusal *and* a clean EOF are required;
+           a connection torn down after delivery stays a failure.
+  delivery a complete framed refusal observed before teardown is the pass rule,
+           because bounded close cannot promise a clean EOF to a client that
+           keeps uploading. Upload errors after that point are still recorded.
+  budget   additionally accepts separately-labelled budget-close candidates
+           (response delivered, client over the diagnostic wire threshold,
+           upload incomplete, transport reset).
 Uses a private temporary installation, a dynamic loopback listener, throwaway
 basic credentials and no external network access.
 
@@ -239,11 +250,15 @@ def split_rejection_probe(port, authority, credential, scenario, deadline_second
                    not saw_100 and not trailing_response_bytes and
                    elapsed < min(deadline_seconds, max(1.0, drain_seconds * 4)))
     passed = response_ok and transport == 'EOF'
+    # A refusal fully read before the socket closed is delivery evidence; it
+    # says nothing about why the later teardown happened or about resources.
+    refusal_delivered = response_ok and (transport == 'EOF' or read_eof)
     acceptable_forced_close = (not passed and response_ok and
                                scenario.get('allow_forced', False) and
                                not request_complete and budget_candidate and
                                transport == 'reset')
-    outcome = ('complete-403-eof' if passed else 'budget-close-candidate'
+    outcome = ('complete-403-eof' if passed else 'delivered-then-teardown'
+               if refusal_delivered else 'budget-close-candidate'
                if acceptable_forced_close else 'failure')
     return {'status': status, 'transport': transport, 'complete': complete,
             'marker': headers.get('x-kangle-csrf-rejected'), 'outcome': outcome,
@@ -266,12 +281,29 @@ def split_rejection_probe(port, authority, credential, scenario, deadline_second
             # remains a strict failure above. Neither flag proves resource release.
             'response_preserved': response_ok,
             'response_fin_observed': read_eof,
+            'refusal_delivered': refusal_delivered,
             'error': error}
 
 
+def classify_split_result(result, policy):
+    """Map one probe observation to 'pass'/'failure' under a named policy.
+
+    The security-relevant rule (complete, framed, marked, close-declared 403 and
+    no pipelined follow-up response) is identical in every policy; policies only
+    disagree about how a bounded close ends the connection afterwards.
+    """
+    if policy == 'strict':
+        return 'pass' if result['passed'] else 'failure'
+    if policy == 'delivery':
+        return 'pass' if result['refusal_delivered'] else 'failure'
+    if policy == 'budget':
+        return 'pass' if (result['refusal_delivered'] or
+                          result['acceptable_forced_close']) else 'failure'
+    raise AssertionError('unknown split policy: %s' % policy)
+
+
 def run_split_rejection(port, authority, credential, repeats, deadline_seconds=3.0,
-                        drain_seconds=0.25, drain_bytes=256 * 1024,
-                        allow_budget_close=False):
+                        drain_seconds=0.25, drain_bytes=256 * 1024, policy='strict'):
     def cl(body, length=None, **options):
         return dict(framing=['Content-Length: %d' % (len(body) if length is None else length)],
                     body=body, **options)
@@ -304,20 +336,22 @@ def run_split_rejection(port, authority, credential, repeats, deadline_seconds=3
     ]
     print('split rejection diagnostic thresholds (not production guarantees): ' + json.dumps({
         'drain_seconds': drain_seconds, 'drain_wire_bytes': drain_bytes,
-        'client_absolute_deadline_seconds': deadline_seconds}), flush=True)
-    failures = passed = forced = 0
+        'client_absolute_deadline_seconds': deadline_seconds, 'policy': policy}), flush=True)
+    failures = delivered = teardown = 0
     for name, scenario in scenarios:
         for attempt in range(1, repeats + 1):
             result = split_rejection_probe(port, authority, credential, scenario,
                                            deadline_seconds, drain_seconds, drain_bytes)
-            result.update(scenario=name, attempt=attempt)
+            result.update(scenario=name, attempt=attempt,
+                          verdict=classify_split_result(result, policy))
             print('split rejection: ' + json.dumps(result, sort_keys=True), flush=True)
-            passed += result['passed']
-            forced += result['acceptable_forced_close']
-            failures += not (result['passed'] or
-                             (allow_budget_close and result['acceptable_forced_close']))
-    print('split rejection: %d strict passed, %d budget-close candidates, %d failures / %d samples' %
-          (passed, forced, failures, len(scenarios) * repeats))
+            delivered += result['passed']
+            teardown += result['refusal_delivered'] and not result['passed']
+            failures += result['verdict'] == 'failure'
+    print('split rejection (policy=%s): %d passes, %d failures / %d samples '
+          '[overall: %d clean-EOF, %d delivered-then-teardown]' %
+          (policy, len(scenarios) * repeats - failures, failures,
+           len(scenarios) * repeats, delivered, teardown))
     return 1 if failures else 0
 
 
@@ -421,8 +455,24 @@ def run_classifier_selftest():
                 accepted = False
             if accepted != expected:
                 raise AssertionError('completion-log classifier control failed')
-    print('classifier selftest: %d response controls and %d log controls passed' %
-          (len(cases), len(controls)))
+    # Policy controls: the same observations must be judged differently only by
+    # the named rule, never by loosening the refusal contract itself.
+    policy_controls = [
+        ({'passed': True, 'refusal_delivered': True, 'acceptable_forced_close': False},
+         {'strict': 'pass', 'delivery': 'pass', 'budget': 'pass'}),
+        ({'passed': False, 'refusal_delivered': True, 'acceptable_forced_close': False},
+         {'strict': 'failure', 'delivery': 'pass', 'budget': 'pass'}),
+        ({'passed': False, 'refusal_delivered': False, 'acceptable_forced_close': False},
+         {'strict': 'failure', 'delivery': 'failure', 'budget': 'failure'}),
+        ({'passed': False, 'refusal_delivered': False, 'acceptable_forced_close': True},
+         {'strict': 'failure', 'delivery': 'failure', 'budget': 'pass'}),
+    ]
+    for observation, expected in policy_controls:
+        for policy, verdict in expected.items():
+            if classify_split_result(observation, policy) != verdict:
+                raise AssertionError('split policy control failed: %s' % policy)
+    print('classifier selftest: %d response, %d log and %d policy control sets passed' %
+          (len(cases), len(controls), len(policy_controls)))
     return 0
 
 
@@ -444,8 +494,9 @@ def main():
                         help='diagnostic drain-time threshold, not production guarantee (default: 250)')
     parser.add_argument('--split-drain-bytes', type=int, default=256 * 1024,
                         help='diagnostic drain-wire threshold, not production guarantee (default: 262144)')
-    parser.add_argument('--allow-budget-close', action='store_true',
-                        help='accept separately-labelled budget-close candidates; strict by default')
+    parser.add_argument('--split-policy', choices=('strict', 'delivery', 'budget'),
+                        default='strict',
+                        help='split-rejection pass rule; strict by default and unchanged')
     args = parser.parse_args()
     if args.selftest:
         return run_classifier_selftest()
@@ -504,7 +555,7 @@ def main():
             else:
                 result = run_split_rejection(port, authority, credential, args.split_repeats,
                                             args.split_deadline, args.split_drain_ms / 1000,
-                                            args.split_drain_bytes, args.allow_budget_close)
+                                            args.split_drain_bytes, args.split_policy)
             # Read through management first, to synchronize past request dispatch
             # before checking the private on-disk configuration for side effects.
             status, _, _ = request(port, 'GET', '/config', authority, auth)
