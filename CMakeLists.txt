@@ -285,6 +285,9 @@ if (BUILD_TESTING)
         find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
         set(PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
     endif()
+    add_test(NAME manage_refusal_classifier
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/manage_form_csrf_regression.py" --selftest)
+    set_tests_properties(manage_refusal_classifier PROPERTIES TIMEOUT 15 LABELS "unit")
     set(KANGLE_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/test/ctest_runner.py")
     add_test(NAME test_kangle
         COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"

@@ -2,6 +2,7 @@
 """Real-server checks for CSRF tokens on the native management forms.
 
 Usage: python test/manage_form_csrf_regression.py /absolute/path/to/kangle
+Offline: python test/manage_form_csrf_regression.py --selftest (no binary needed)
 Optional --drain-resources runs held-open concurrent uploads and checks flushed
 server completion evidence; --split-rejection keeps strict transport diagnostics.
 Neither mode replaces the other or proves a hard realtime resource bound.
@@ -234,8 +235,7 @@ def split_rejection_probe(port, authority, credential, scenario, deadline_second
                         body_sent == len(body))
     # These are client observations, not proof of a server-side budget counter.
     budget_candidate = body_sent >= drain_bytes
-    response_ok = (status == 403 and complete and
-                   headers.get('x-kangle-csrf-rejected') == '1' and
+    response_ok = (marked_closed_refusal(status, headers, payload, complete) and
                    not saw_100 and not trailing_response_bytes and
                    elapsed < min(deadline_seconds, max(1.0, drain_seconds * 4)))
     passed = response_ok and transport == 'EOF'
@@ -340,10 +340,9 @@ def run_drain_resource_waves(port, authority, credential):
             response = http.client.HTTPResponse(sock)
             response.begin()
             payload = response.read()
-            ok = (response.status == 403 and bool(payload) and
-                  response.getheader('X-Kangle-CSRF-Rejected') == '1' and
-                  response.getheader('Connection', '').lower() == 'close' and
-                  (response.length == 0 or response.chunked))
+            headers = {key.lower(): value for key, value in response.getheaders()}
+            ok = marked_closed_refusal(response.status, headers, payload,
+                                       response.length == 0 or response.chunked)
             # Retain the peer write side beyond the native deadline so that
             # client close cannot masquerade as timeout cancellation/release.
             threading.Event().wait(0.6)
@@ -372,10 +371,67 @@ def check_drain_completion_log(path):
         raise AssertionError('wire drain budget exceeded')
 
 
+def marked_closed_refusal(status, headers, payload, complete):
+    """Require explicit framing; a reset must never complete a close-delimited body."""
+    length = headers.get('content-length')
+    framed = (length is not None and length.isascii() and length.isdigit() and
+              int(length) == len(payload))
+    chunked = headers.get('transfer-encoding', '').lower() == 'chunked'
+    return (status == 403 and complete and bool(payload) and
+            headers.get('x-kangle-csrf-rejected') == '1' and
+            headers.get('connection', '').lower() == 'close' and
+            ((framed and 'transfer-encoding' not in headers) or
+             (chunked and length is None)))
+
+
+def run_classifier_selftest():
+    """Offline controls: no executable, sockets, credentials or POST retries."""
+    base = {'content-length': '1', 'connection': 'close',
+            'x-kangle-csrf-rejected': '1'}
+    cases = [(403, base, b'x', True, True),
+             (200, base, b'x', True, False),
+             (403, base, b'x', False, False),
+             (403, base, b'', True, False)]
+    for key in base:
+        altered = dict(base)
+        del altered[key]
+        cases.append((403, altered, b'x', True, False))
+    for length in ('0', '2', '-1', 'bad'):
+        cases.append((403, dict(base, **{'content-length': length}), b'x', True, False))
+    chunks = {'transfer-encoding': 'chunked', 'connection': 'close',
+              'x-kangle-csrf-rejected': '1'}
+    cases.append((403, chunks, b'x', True, True))
+    cases.append((403, dict(base, **{'transfer-encoding': 'chunked'}), b'x', True, False))
+    for status, headers, payload, complete, expected in cases:
+        if marked_closed_refusal(status, headers, payload, complete) != expected:
+            raise AssertionError('response classifier control failed')
+    with tempfile.TemporaryDirectory(prefix='kangle-drain-controls-') as tmp:
+        path = pathlib.Path(tmp) / 'completion.log'
+        valid = 'rejection drain reason=deadline wire=1 elapsed_ms=253\n'
+        controls = [('', False), (valid * 128, False),
+                    (valid.replace('deadline', 'budget') * 129, False),
+                    (valid.replace('wire=1 ', 'wire=262145 ') * 129, False),
+                    (valid * 129, True)]
+        for text, expected in controls:
+            path.write_text(text, encoding='utf-8')
+            try:
+                check_drain_completion_log(path)
+                accepted = True
+            except AssertionError:
+                accepted = False
+            if accepted != expected:
+                raise AssertionError('completion-log classifier control failed')
+    print('classifier selftest: %d response controls and %d log controls passed' %
+          (len(cases), len(controls)))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('binary')
+    parser.add_argument('binary', nargs='?')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--selftest', action='store_true',
+                       help='run offline response and completion-log classifier controls')
     modes.add_argument('--drain-resources', action='store_true',
                        help='run three held-open 80-connection waves and verify completion logs')
     modes.add_argument('--split-rejection', action='store_true',
@@ -391,6 +447,10 @@ def main():
     parser.add_argument('--allow-budget-close', action='store_true',
                         help='accept separately-labelled budget-close candidates; strict by default')
     args = parser.parse_args()
+    if args.selftest:
+        return run_classifier_selftest()
+    if not args.binary:
+        parser.error('binary is required unless --selftest is used')
     if not 1 <= args.split_repeats <= 20:
         parser.error('--split-repeats must be between 1 and 20')
     if not 0 < args.split_drain_ms <= 60000:
