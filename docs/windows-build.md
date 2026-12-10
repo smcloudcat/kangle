@@ -69,6 +69,22 @@ foreach ($f in 'include/sqlite3.h', 'include/sqlite3ext.h', 'include/sqlite3-vcp
 
 脚本默认读取 `deps` 下的依赖。可用 `-DependencyRoot` 换一套依赖，`-BuildDirectory` 换构建目录，kwaf/kwebp 的 `-KangleDirectory` 指定 Kangle 安装目录。
 
+依赖定位集中在 CMake 的 `KANGLE_DEPS_ROOT`（默认 `deps/windows-x64`，`include/` 与 `lib/` 的
+vcpkg 静态布局）。它会自动设置 `CMAKE_PREFIX_PATH`、OpenSSL 静态库查找、zlib 库名（vcpkg 的
+zlib 静态库名为 `libzs.lib`，不在 `FindZLIB` 的默认搜索列表里）和 `PCRE2_STATIC` 定义，因此
+不必再手工传 `CMAKE_CXX_FLAGS`、`OPENSSL_ROOT_DIR`、`ZLIB_LIBRARY_RELEASE` 或
+`CMAKE_REQUIRED_INCLUDES`。只用 CMake 直接构建时：
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DKANGLE_DEPS_ROOT="$PWD/deps/windows-x64" `
+  -DKANGLE_SQLITE_ROOT="$PWD/deps/sqlite" `
+  -DENABLE_BROTLI=ON -DENABLE_ZSTD=ON -DBUILD_TESTING=ON
+cmake --build build --config RelWithDebInfo --parallel 4
+```
+
+两者都留空时，`deps/windows-x64` 与 `deps/sqlite` 存在即自动采用。
+
 构建为 `RelWithDebInfo`，启用 SSL、HTTP/2、Brotli、zstd，未启用 HTTP/3。复制到其他机器
 需安装 x64 VC++ 运行库。
 

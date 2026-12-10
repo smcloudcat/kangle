@@ -9,9 +9,54 @@ set(CMAKE_CXX_STANDARD 17)
 # /utf-8 MSVC decodes them as the local ANSI code page, where a trailing 0x5C
 # byte is read as a line continuation and swallows the following preprocessor
 # directive (observed as C1070 "#if/#endif mismatch" in KAcserverManager.h on a
-# clean configure under code page 936). Keep this before any target is declared.
+# clean configure under code page 936). Keep this before any target is declared,
+# and keep it off the assembler: ml64 rejects /utf-8 with A4018.
 if(MSVC)
-    add_compile_options(/utf-8)
+    add_compile_options("$<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:/utf-8>")
+endif()
+
+# Prebuilt dependency SDK root holding "include/" and "lib/".  The Windows SDK
+# is a vcpkg x64-windows-static-md tree, whose layout find_path/find_library
+# already understand once it is on CMAKE_PREFIX_PATH, so a single root replaces
+# the per-module command line flags (CMAKE_PREFIX_PATH, OPENSSL_ROOT_DIR,
+# ZLIB_LIBRARY_RELEASE, /DPCRE2_STATIC).  Defaults to deps/windows-x64 when that
+# SDK is present; an explicit -DKANGLE_DEPS_ROOT still takes precedence.
+set(KANGLE_DEPS_ROOT "" CACHE PATH "Prebuilt dependency SDK root holding include/ and lib/")
+if (NOT KANGLE_DEPS_ROOT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/windows-x64/include")
+    set(KANGLE_DEPS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/windows-x64" CACHE PATH
+        "Prebuilt dependency SDK root holding include/ and lib/" FORCE)
+endif()
+if (KANGLE_DEPS_ROOT)
+    get_filename_component(KANGLE_DEPS_ROOT "${KANGLE_DEPS_ROOT}" ABSOLUTE)
+    list(APPEND CMAKE_PREFIX_PATH "${KANGLE_DEPS_ROOT}")
+    # check_symbol_exists/check_include_file do not consult CMAKE_PREFIX_PATH.
+    list(APPEND CMAKE_REQUIRED_INCLUDES "${KANGLE_DEPS_ROOT}/include")
+    if (WIN32 OR MSVC)
+        # The SDK ships static /MD libraries only.  FindOpenSSL would otherwise
+        # look for the DLL import libraries first.  An explicit value wins.
+        if (NOT DEFINED OPENSSL_USE_STATIC_LIBS)
+            set(OPENSSL_USE_STATIC_LIBS ON)
+        endif()
+        if (NOT OPENSSL_ROOT_DIR)
+            set(OPENSSL_ROOT_DIR "${KANGLE_DEPS_ROOT}")
+        endif()
+        # vcpkg's zlib build names its static library libzs.lib, which is not in
+        # FindZLIB's search list; seed both the header and the release/import
+        # library before khttpd's find_package(ZLIB) runs.  The SDK has no debug
+        # copy, so the debug slot points at the same static build.
+        if (EXISTS "${KANGLE_DEPS_ROOT}/include/zlib.h")
+            set(ZLIB_INCLUDE_DIR "${KANGLE_DEPS_ROOT}/include")
+        endif()
+        find_library(KANGLE_ZLIB_LIBRARY
+            NAMES zlibstatic zlibstaticd zlib libzs zs z
+            HINTS "${KANGLE_DEPS_ROOT}/lib" NO_DEFAULT_PATH)
+        if (KANGLE_ZLIB_LIBRARY)
+            set(ZLIB_LIBRARY_RELEASE "${KANGLE_ZLIB_LIBRARY}")
+            set(ZLIB_LIBRARY_DEBUG "${KANGLE_ZLIB_LIBRARY}")
+        endif()
+        # pcre2.h selects dllimport unless the static build is declared.
+        add_compile_definitions(PCRE2_STATIC)
+    endif()
 endif()
 
 file(GLOB KANGLE_SOURCE_FILES
@@ -66,7 +111,9 @@ if (HAVE_TIMEGM)
     add_definitions(-DHAVE_TIMEGM)
 endif()
 #message(STATUS ${PCRE_INCLUDE_DIRS})
-check_symbol_exists(KSOCKET_SSL ${KASYNC_INCLUDE_DIR}/kasync_config.h HAVE_KSOCKET_SSL)
+# KASYNC_INCLUDE_DIR is only set once khttpd pulls in the kasync subdirectory
+# further down, so a check_symbol_exists here could never see kasync_config.h.
+# It was also unused; KSOCKET_SSL comes from kasync_config.h directly.
 set(KANGLE_LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kasync/build")
 option(ENABLE_BROTLI "enable brotli compress support" OFF)
 option(HTTP_PROXY "build kangle as proxy server" OFF)

@@ -19,11 +19,16 @@ if (!(Test-Path -LiteralPath $cmake -PathType Leaf)) {
     throw 'Install Visual Studio 2022 C++ x64 Build Tools, Windows SDK and CMake.'
 }
 
-foreach ($library in 'libssl.lib', 'libcrypto.lib', 'pcre2-8.lib', 'zs.lib', 'brotlienc.lib', 'brotlicommon.lib', 'zstd.lib') {
+# Compatibility check only: CMakeLists.txt locates every library through
+# -DKANGLE_DEPS_ROOT.  zlib is accepted under any name the SDK may ship.
+foreach ($library in 'libssl.lib', 'libcrypto.lib', 'pcre2-8.lib', 'brotlienc.lib', 'brotlicommon.lib', 'zstd.lib') {
     if (!(Test-Path -LiteralPath (Join-Path $DependencyRoot "lib/$library") -PathType Leaf)) {
         throw "Missing $library in Windows x64 SDK: $DependencyRoot"
     }
 }
+$zlib = @('libzs.lib', 'zs.lib', 'zlib.lib', 'zlibstatic.lib') |
+    Where-Object { Test-Path -LiteralPath (Join-Path $DependencyRoot "lib/$_") -PathType Leaf }
+if (!$zlib) { throw "Missing zlib static library in Windows x64 SDK: $DependencyRoot" }
 $sqliteRoot = Join-Path $PSScriptRoot 'deps/sqlite'
 if (!(Test-Path -LiteralPath (Join-Path $sqliteRoot 'SQLite3Config.cmake') -PathType Leaf)) {
     throw "Missing shared SQLite SDK: $sqliteRoot"
@@ -34,10 +39,7 @@ $configure = @(
     '-S', $PSScriptRoot, '-B', $BuildDirectory, '-G', 'Visual Studio 17 2022', '-A', 'x64',
     '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-DCMAKE_CONFIGURATION_TYPES=RelWithDebInfo',
     '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
-    '-DCMAKE_CXX_FLAGS=/utf-8 /EHsc /DPCRE2_STATIC /MP4', '-DCMAKE_C_FLAGS=/utf-8 /MP4',
-    "-DCMAKE_PREFIX_PATH=$DependencyRoot", "-DOPENSSL_ROOT_DIR=$DependencyRoot",
-    '-DOPENSSL_USE_STATIC_LIBS=ON', "-DZLIB_LIBRARY_RELEASE=$DependencyRoot/lib/zs.lib",
-    "-DCMAKE_REQUIRED_INCLUDES=$DependencyRoot/include", "-DKANGLE_SQLITE_ROOT=$sqliteRoot",
+    "-DKANGLE_DEPS_ROOT=$DependencyRoot", "-DKANGLE_SQLITE_ROOT=$sqliteRoot",
     "-DCMAKE_INSTALL_PREFIX=$installDirectory", '-DENABLE_BROTLI=ON', '-DENABLE_ZSTD=ON',
     '-DBUILD_TESTING=ON'
 )
