@@ -15,6 +15,19 @@ include(CheckIncludeFiles)
 list(APPEND CMAKE_REQUIRED_INCLUDES ${KANGLE_DIR}/include)
 list(APPEND CMAKE_REQUIRED_INCLUDES ${KANGLE_DIR}/kasync/include)
 list(APPEND CMAKE_REQUIRED_INCLUDES ${KANGLE_DIR}/khttpd/include)
+# kfeature.h and ksapi.h include headers that are generated into the build tree
+# (kasync_config.h, khttp.h, global.h).  Without these the probe below fails on a
+# tree whose sources no longer carry them - which is every tree now.
+if (KASYNC_GENERATED_INCLUDE_DIR)
+    list(APPEND CMAKE_REQUIRED_INCLUDES ${KASYNC_GENERATED_INCLUDE_DIR})
+endif()
+if (KHTTPD_CONFIG_HEADER)
+    get_filename_component(KWEBDAV_KHTTPD_GENERATED ${KHTTPD_CONFIG_HEADER} DIRECTORY)
+    list(APPEND CMAKE_REQUIRED_INCLUDES ${KWEBDAV_KHTTPD_GENERATED})
+endif()
+if (KANGLE_GENERATED_INCLUDE_DIR)
+    list(APPEND CMAKE_REQUIRED_INCLUDES ${KANGLE_GENERATED_INCLUDE_DIR})
+endif()
 
 
 check_include_files("ksapi.h;kfeature.h;kforwin32.h" FOUND_KSAPI_HEADER)
