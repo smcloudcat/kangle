@@ -244,7 +244,10 @@ void on_admin_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 		conf.auth_type = KHttpAuth::parseType(attr["auth_type"].c_str());
 		conf.admin_passwd = attr["password"];
 		explode(attr["admin_ips"].c_str(), '|', conf.admin_ips);
-		explode(attr["manage_host"].c_str(), '|', conf.manage_host);
+		// Normalised so the stored entries equal what KUrl keeps in a Host
+		// header; invalid entries are dropped rather than stored as text that
+		// could never match.
+		parseManageHostList(attr["manage_host"], conf.manage_host);
 		//change_admin_password_crypt_type();
 		break;
 	default:

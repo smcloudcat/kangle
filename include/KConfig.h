@@ -372,5 +372,13 @@ INT64 get_size(const char* size);
 KString get_size(INT64 size);
 char* get_human_size(double size, char* buf, size_t buf_size);
 INT64 get_radio_size(const char* size, bool& is_radio);
+/* Split and normalise a management Host allowlist (config attribute
+ * `manage_host` and the admin page field). Entries are reduced to exactly what
+ * KUrl stores in a parsed Host header: lower case, no brackets around an IPv6
+ * literal, no ":port" suffix. A bracketed or name:port form is accepted and
+ * reduced, because a stored port could never match anything and would turn a
+ * typo into a silently non-matching allowlist. Returns false if any entry was
+ * rejected; `out` then holds only the accepted entries, never partial text. */
+bool parseManageHostList(const KString& input, std::vector<KString>& out);
 
 #endif

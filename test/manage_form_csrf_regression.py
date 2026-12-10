@@ -574,8 +574,12 @@ def main():
 <cache default="0" memory="0" disk="0"/>
 <request action="allow"/><response action="allow"/>
 </config>''' % (port, user, password,
+               # Hand-written config form on purpose: mixed case, an IPv6
+               # literal in brackets and a port suffix. The server must reduce
+               # these to what a parsed Host header actually contains, otherwise
+               # a stored port or pair of brackets could never match anything.
                '' if not args.manage_host else
-               ' manage_host="admin.example.test"'), encoding='utf-8')
+               ' manage_host=" [FD00::5]:3311 | Admin.Example.Test:8080 "'), encoding='utf-8')
         executable = copy_server(binary, str(root / 'bin'))
         authority = 'localhost:%d' % port
         origin = 'http://localhost:%d' % port
@@ -608,6 +612,15 @@ def main():
             status, _, _ = request(port, 'GET', '/config',
                                    'evil.example.test:%d' % port, auth)
             check(status == 401, 'unknown authority refused before credentials', status)
+            # The allowlist is matched against url->host, which carries neither
+            # brackets nor a port, so a client-supplied port must not matter.
+            status, _, _ = request(port, 'GET', '/config',
+                                   'admin.example.test:9999', auth)
+            check(status == 200, 'host with a port still matches the allowlist', status)
+            status, _, _ = request(port, 'GET', '/config', '[fd00::5]', auth)
+            check(status == 200, 'bracketed IPv6 authority matches the allowlist', status)
+            status, _, _ = request(port, 'GET', '/config', '[fd00::5]:3311', auth)
+            check(status == 200, 'bracketed IPv6 authority with a port matches', status)
             status, _, _ = request(port, 'GET', '/config', authority, auth)
             check(status == 200, 'local authority stays usable', status)
             form = urlencode({'lang': 'en'}).encode('ascii')
@@ -655,6 +668,20 @@ def main():
             check('evil.example.test|admin.example.test' in
                   config.read_text(encoding='utf-8'),
                   'rejected value did not overwrite the configuration')
+            # The page path must reduce the same way the config file path does.
+            with_port = urlencode({'user': user, 'password': password,
+                                   'auth_type': 'basic', 'admin_ips': '127.0.0.1',
+                                   'manage_host': 'Sub.Example.Test:8443'}
+                                  ).encode('ascii')
+            status, _, _ = request(port, 'POST', '/configsubmit?item=6&_csrf=' + token,
+                                   allowlisted, post, with_port)
+            check(status in (200, 302), 'allowlist entry written with a port accepted', status)
+            stored = config.read_text(encoding='utf-8')
+            check('sub.example.test' in stored and ':8443' not in stored,
+                  'submitted port dropped from the stored entry', stored[-200:])
+            status, _, _ = request(port, 'GET', '/config',
+                                   'sub.example.test:%d' % port, auth)
+            check(status == 200, 'entry submitted with a port still matches', status)
             print('manage host allowlist: %d checks passed' % checks)
             return 0
 

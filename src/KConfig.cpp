@@ -1,5 +1,6 @@
 #include <map>
 #include <assert.h>
+#include <ctype.h>
 #include <string>
 #include <sstream>
 #include "do_config.h"
@@ -671,4 +672,103 @@ void wait_load_config_done() {
 		}
 		kfiber_msleep(10);
 	}
+}
+namespace {
+bool manage_host_port(const std::string& text) {
+	if (text.empty() || text.size() > 5) {
+		return false;
+	}
+	unsigned int value = 0;
+	for (size_t i = 0; i < text.size(); ++i) {
+		char c = text[i];
+		if (c < '0' || c > '9') {
+			return false;
+		}
+		value = value * 10 + (unsigned int)(c - '0');
+	}
+	return value > 0 && value <= 65535;
+}
+/* Reduce one entry to the form KUrl keeps in url->host: lower case, IPv6
+ * without brackets, and no port suffix. A single colon is a name:port pair; two
+ * or more colons mean an IPv6 literal, which can never carry a port here. */
+bool normalize_manage_host_entry(std::string s, std::string& out) {
+	bool ipv6 = false;
+	if (!s.empty() && s[0] == '[') {
+		size_t close = s.find(']');
+		if (close == std::string::npos) {
+			return false;
+		}
+		std::string tail = s.substr(close + 1);
+		if (!tail.empty()) {
+			// [addr]:port is accepted and the port is dropped: KUrl splits it
+			// out of the Host header, so keeping it could never match.
+			if (tail[0] != ':' || !manage_host_port(tail.substr(1))) {
+				return false;
+			}
+		}
+		s = s.substr(1, close - 1);
+		if (s.find(':') == std::string::npos) {
+			return false;
+		}
+		ipv6 = true;
+	} else {
+		size_t first = s.find(':');
+		if (first != std::string::npos) {
+			if (s.find(':', first + 1) != std::string::npos) {
+				ipv6 = true;
+			} else {
+				if (!manage_host_port(s.substr(first + 1))) {
+					return false;
+				}
+				s = s.substr(0, first);
+			}
+		}
+	}
+	if (s.empty()) {
+		return false;
+	}
+	for (size_t i = 0; i < s.size(); ++i) {
+		unsigned char c = (unsigned char)s[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_') {
+			s[i] = (char)tolower(c);
+			continue;
+		}
+		if (ipv6 && (c == ':' || c == '%')) {
+			continue;
+		}
+		return false;
+	}
+	out = s;
+	return true;
+}
+}
+bool parseManageHostList(const KString& input, std::vector<KString>& out) {
+	out.clear();
+	bool all_valid = true;
+	std::string part;
+	const char* p = input.c_str();
+	for (;; ++p) {
+		char c = *p;
+		if (c == '\0' || c == '|' || c == ',') {
+			if (!part.empty()) {
+				std::string normalized;
+				if (normalize_manage_host_entry(part, normalized)) {
+					out.push_back(normalized.c_str());
+				} else {
+					all_valid = false;
+				}
+				part.clear();
+			}
+			if (c == '\0') {
+				break;
+			}
+			continue;
+		}
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			continue;
+		}
+		part += c;
+	}
+	return all_valid;
 }
