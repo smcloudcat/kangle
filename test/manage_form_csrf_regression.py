@@ -17,6 +17,10 @@ probe observations:
   budget   additionally accepts separately-labelled budget-close candidates
            (response delivered, client over the diagnostic wire threshold,
            upload incomplete, transport reset).
+
+--split-only narrows the scenario list, and --split-debug enables server debug
+logging so the reported close reason can be inspected. Debug logging changes
+timing, so those reason counts are diagnostics, never pass/fail evidence.
 Uses a private temporary installation, a dynamic loopback listener, throwaway
 basic credentials and no external network access.
 
@@ -303,7 +307,8 @@ def classify_split_result(result, policy):
 
 
 def run_split_rejection(port, authority, credential, repeats, deadline_seconds=3.0,
-                        drain_seconds=0.25, drain_bytes=256 * 1024, policy='strict'):
+                        drain_seconds=0.25, drain_bytes=256 * 1024, policy='strict',
+                        only=None):
     def cl(body, length=None, **options):
         return dict(framing=['Content-Length: %d' % (len(body) if length is None else length)],
                     body=body, **options)
@@ -334,9 +339,15 @@ def run_split_rejection(port, authority, credential, repeats, deadline_seconds=3
         ('over-budget-incomplete', cl(b'x' * (drain_bytes * 2), 1073741824,
                                     complete=False, allow_forced=True)),
     ]
+    if only:
+        unknown = sorted(set(only) - {name for name, _ in scenarios})
+        if unknown:
+            raise AssertionError('unknown split scenarios: %s' % ', '.join(unknown))
+        scenarios = [(name, scenario) for name, scenario in scenarios if name in only]
     print('split rejection diagnostic thresholds (not production guarantees): ' + json.dumps({
         'drain_seconds': drain_seconds, 'drain_wire_bytes': drain_bytes,
-        'client_absolute_deadline_seconds': deadline_seconds, 'policy': policy}), flush=True)
+        'client_absolute_deadline_seconds': deadline_seconds, 'policy': policy,
+        'scenarios': [name for name, _ in scenarios]}), flush=True)
     failures = delivered = teardown = 0
     for name, scenario in scenarios:
         for attempt in range(1, repeats + 1):
@@ -403,6 +414,32 @@ def check_drain_completion_log(path):
         raise AssertionError('insufficient held-open deadline completion evidence')
     if any(int(wire) > 256 * 1024 for _, wire, _ in rows):
         raise AssertionError('wire drain budget exceeded')
+
+
+def split_only_list(value):
+    if not value:
+        return None
+    names = [name.strip() for name in value.split(',') if name.strip()]
+    return names or None
+
+
+def report_split_drain_reasons(path):
+    """Diagnostic only: show which server-side close reason fired, if logged.
+
+    Debug logging changes timing, so these numbers are evidence about reasons,
+    never a substitute for the pass/fail counts of the instrumented run.
+    """
+    rows = re.findall(r'rejection drain reason=(\S+) wire=(\d+) elapsed_ms=(\d+)',
+                      path.read_text(errors='replace'))
+    counts = {}
+    for reason, _, _ in rows:
+        counts[reason] = counts.get(reason, 0) + 1
+    summary = {'completions': len(rows), 'by_reason': counts,
+               'max_wire': max([int(w) for _, w, _ in rows], default=0),
+               'max_elapsed_ms': max([int(e) for _, _, e in rows], default=0),
+               'log_supplied': bool(rows)}
+    print('split drain reasons (diagnostic, debug logging changes timing): ' +
+          json.dumps(summary, sort_keys=True), flush=True)
 
 
 def marked_closed_refusal(status, headers, payload, complete):
@@ -497,6 +534,11 @@ def main():
     parser.add_argument('--split-policy', choices=('strict', 'delivery', 'budget'),
                         default='strict',
                         help='split-rejection pass rule; strict by default and unchanged')
+    parser.add_argument('--split-only', default='',
+                        help='comma-separated split scenario names to run (default: all)')
+    parser.add_argument('--split-debug', action='store_true',
+                        help='enable server debug logging and report close reasons; '
+                             'debug logging changes timing, so counts stay diagnostic')
     args = parser.parse_args()
     if args.selftest:
         return run_classifier_selftest()
@@ -544,7 +586,8 @@ def main():
                 raise AssertionError('%s%s' % (label, (': ' + str(detail)) if detail != '' else ''))
             checks += 1
 
-        proc = start_server(executable, root, debug=args.drain_resources)
+        proc = start_server(executable, root,
+                            debug=args.drain_resources or args.split_debug)
         wait_for_port(port)
 
         if args.drain_resources or args.split_rejection:
@@ -555,7 +598,8 @@ def main():
             else:
                 result = run_split_rejection(port, authority, credential, args.split_repeats,
                                             args.split_deadline, args.split_drain_ms / 1000,
-                                            args.split_drain_bytes, args.split_policy)
+                                            args.split_drain_bytes, args.split_policy,
+                                            split_only_list(args.split_only))
             # Read through management first, to synchronize past request dispatch
             # before checking the private on-disk configuration for side effects.
             status, _, _ = request(port, 'GET', '/config', authority, auth)
@@ -566,6 +610,11 @@ def main():
                 proc._kangle_log.close()
                 proc = None
                 check_drain_completion_log(root / 'console.log')
+            elif args.split_debug:
+                stop_server(proc, executable)
+                proc._kangle_log.close()
+                proc = None
+                report_split_drain_reasons(root / 'console.log')
             print('post-probe responsiveness/configuration: %d checks passed' % checks)
             return result
 
