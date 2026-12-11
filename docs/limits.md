@@ -15,7 +15,7 @@
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，新连接不再复用（`no_keep_alive`） | 未覆盖 |
 | 空闲连接回收 | 由 `connect.max` 触发，`KGL_IDLE_CLOSE_COUNT` | 见 `src/work.cpp` | `kselector_manager_close_idle` | 关闭空闲连接以腾出名额，计数随后回落 | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
-| 头部读取时长（HTTP/1） | 编译期常量 | 60 秒 | `KHttpSink::parse` | 同上 | 未覆盖（测试需空转一分钟） |
+| 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
 | 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager` | 该字段被丢弃或请求被拒 | 间接（`request_budget` 用满宽字段） |
 | 单个头部字段（HTTP/2） | 编译期常量 | 4096 字节（解码后） | `KHttp2::state_field_len` | 字段被丢弃；若该字段还带着 HPACK 增量索引，则关闭连接（`ENHANCE_YOUR_CALM`） | `http_protocol_integration.py`（超宽字段会被丢弃而不计入列表预算） |
 | 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | HTTP/2、HTTP/3 头部处理 | 流被拒绝 | 未覆盖 |
@@ -43,6 +43,8 @@
 
 **HTTP/2 的头部上限是“解码后”的，而且不止一层。** 单字段超过 4096 字节会被丢弃（带 HPACK 增量索引时直接关连接），所以字段宽度先被削掉；真正的 1 MiB 列表上限只能靠大量窄字段累加，累加到上限时服务端在块还在到达的过程中就断开，**不发送 GOAWAY**。另外还有 128 个 CONTINUATION 帧的上限，字段足够多时它会先于字节上限触发。
 
+**头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
+
 **`max_post_size` 只管“构建上游请求时长度仍未知”的请求体。** 它在配置根级（`<max_post_size>`），不是 `<request>` 的属性。只有这类体才会先写入临时文件，也才受它约束；实测 HTTP/2 不带 `Content-Length` 的请求体超过上限会得到 413 且不会请求 FastCGI，而 HTTP/1 的 chunked 与带 `Content-Length` 的请求体在构建 FastCGI 请求时长度已知（20 KB、256 KB、1 MB、4 MB 均如此），走的是流式转发，**不受此项限制**。把它当成“上传总上限”会误判。
 
 ## 三、曾经的最大缺口，以及为什么默认关闭
@@ -67,6 +69,7 @@ python3 test/body_budget_regression.py build/kangle         # max_post_size（�
 python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流与头部块（含协议其余部分）
 python3 test/connect_admission_regression.py build/kangle   # 连接上限
 python3 test/rate_budget_regression.py build/kangle         # 按 IP 的请求速率（需显式配置）
+python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是空闲超时（约 25 秒）
 ```
 
 `request_budget_regression.py` 的写法是“阈值两侧各测一次”：3 MB 的头部块必须被正常服务（证明拒绝不是因为装置坏了），5 MB 必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。
