@@ -15,13 +15,15 @@
 | 空闲连接回收 | 由 `connect.max` 触发，`KGL_IDLE_CLOSE_COUNT` | 见 `src/work.cpp` | `kselector_manager_close_idle` | 关闭空闲连接以腾出名额，计数随后回落 | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
 | 头部读取时长（HTTP/1） | 编译期常量 | 60 秒 | `KHttpSink::parse` | 同上 | 未覆盖（测试需空转一分钟） |
-| 单个头部字段 | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager` | 该字段被丢弃或请求被拒 | 间接（`request_budget` 用满宽字段） |
+| 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager` | 该字段被丢弃或请求被拒 | 间接（`request_budget` 用满宽字段） |
+| 单个头部字段（HTTP/2） | 编译期常量 | 4096 字节（解码后） | `KHttp2::state_field_len` | 字段被丢弃；若该字段还带着 HPACK 增量索引，则关闭连接（`ENHANCE_YOUR_CALM`） | `http_protocol_integration.py`（超宽字段会被丢弃而不计入列表预算） |
 | 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | HTTP/2、HTTP/3 头部处理 | 流被拒绝 | 未覆盖 |
-| 头部块（HTTP/2） | 编译期常量（日志名 `http2_max_header_size`） | 1 MiB | `KHttp2::state_header_block` | `ENHANCE_YOUR_CALM`，关闭连接 | 未覆盖 |
+| 头部块（HTTP/2） | 编译期常量（日志名 `http2_max_header_size`） | 1 MiB（解码后 name+value） | `KHttp2::state_process_header` | 关闭连接，**不发送 GOAWAY**（实测），拒绝发生在块仍在到达时 | `http_protocol_integration.py` |
+| CONTINUATION 帧数（HTTP/2） | `KGL_HTTP_V2_MAX_CONTINUATIONS` | 128 | `KHttp2::handle_continuation` | `ENHANCE_YOUR_CALM`，关闭连接 | 未覆盖（探测中 1010 个 3.6 KB 字段约 140 帧时触发） |
 | 头部块（HTTP/3） | `es_max_header_list_size` | 64 KiB | nghttp3 设置 | 同 HTTP/2 | 未覆盖 |
 | 并发流（HTTP/2） | 编译期常量 `KGL_HTTP_V2_DEFAULT_MAX_STREAM` | 128 | `KHttp2::state_header_block` | `RST_STREAM(REFUSED_STREAM)` | `http_protocol_integration.py` |
-| 请求体（长度未知） | `<request max_post_size>` | 8 MiB | FastCGI 转发前的临时文件 | 413 | 未覆盖 |
-| 请求体（带 Content-Length） | 无上限（按流式转发） | — | — | 依赖上游与 `timeout rw` | — |
+| 请求体（构建上游请求时长度未知） | 根级 `<max_post_size>` | 8 MiB | FastCGI 转发前的临时文件（`new_tempfile_input_stream`） | 413 | `body_budget_regression.py` |
+| 请求体（HTTP/1，含 chunked 与带 Content-Length） | 无上限（按流式转发） | — | — | 依赖上游与 `timeout rw` | `body_budget_regression.py`（证明上限不适用于这一路） |
 | IO worker 并发 | `<io max>` / `<io worker>` | `0` / `2` | `kasync_worker_set` | 任务排队等待 worker | — |
 | IO 缓冲 | `<io buffer>` | 256 KiB | 各处 `aio_alloc_buffer` | 单缓冲上限，不是总量 | — |
 | 线程池下限 | `<min_free_thread>` | 见控制台 | `kthread_flush` | 空闲线程低于此值时补充 | — |
@@ -36,7 +38,9 @@
 
 **HTTP/2 的并发流是“拒绝”不是“排队”。** 超出的流直接 `REFUSED_STREAM`，客户端按协议可以安全重试；这也意味着单连接突发大量请求时，多出来的部分要靠客户端重试而不是服务端缓冲。
 
-**`max_post_size` 只管长度未知的请求体。** 带 `Content-Length` 的上传是流式转发的，不受它约束，真正的上限由上游、磁盘和 `timeout rw` 共同决定。把它当成“上传总上限”会误判。
+**HTTP/2 的头部上限是“解码后”的，而且不止一层。** 单字段超过 4096 字节会被丢弃（带 HPACK 增量索引时直接关连接），所以字段宽度先被削掉；真正的 1 MiB 列表上限只能靠大量窄字段累加，累加到上限时服务端在块还在到达的过程中就断开，**不发送 GOAWAY**。另外还有 128 个 CONTINUATION 帧的上限，字段足够多时它会先于字节上限触发。
+
+**`max_post_size` 只管“构建上游请求时长度仍未知”的请求体。** 它在配置根级（`<max_post_size>`），不是 `<request>` 的属性。只有这类体才会先写入临时文件，也才受它约束；实测 HTTP/2 不带 `Content-Length` 的请求体超过上限会得到 413 且不会请求 FastCGI，而 HTTP/1 的 chunked 与带 `Content-Length` 的请求体在构建 FastCGI 请求时长度已知（20 KB、256 KB、1 MB、4 MB 均如此），走的是流式转发，**不受此项限制**。把它当成“上传总上限”会误判。
 
 ## 三、明确的缺口
 
@@ -54,7 +58,8 @@
 
 ```sh
 python3 test/request_budget_regression.py build/kangle      # HTTP/1 头部块
-python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流（含协议其余部分）
+python3 test/body_budget_regression.py build/kangle         # max_post_size（含 HTTP/2 无长度上传）
+python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流与头部块（含协议其余部分）
 python3 test/connect_admission_regression.py build/kangle   # 连接上限
 ```
 

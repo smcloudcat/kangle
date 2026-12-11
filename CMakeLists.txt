@@ -384,6 +384,19 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/request_budget_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(request_budget PROPERTIES TIMEOUT 120 LABELS "integration")
+    # Only the HTTP/2 half of the body budget needs the h2 client and a TLS
+    # listener; the HTTP/1 assertions use nothing beyond the standard library.
+    execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c "import h2, h2.config, h2.connection, h2.events; assert tuple(int(n) for n in h2.__version__.split('.')[:2]) >= (3, 2)"
+        RESULT_VARIABLE KANGLE_BODY_H2_RESULT OUTPUT_QUIET ERROR_QUIET)
+    find_program(KANGLE_BODY_OPENSSL NAMES openssl)
+    if (KANGLE_BODY_H2_RESULT EQUAL 0 AND KANGLE_BODY_OPENSSL)
+        add_test(NAME body_budget
+            COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/body_budget_regression.py"
+                "$<TARGET_FILE:kangle>")
+        set_tests_properties(body_budget PROPERTIES TIMEOUT 120 LABELS "integration")
+    else()
+        message(STATUS "body_budget skipped: needs Python h2>=3.2 and the OpenSSL CLI")
+    endif()
     set(KANGLE_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/test/ctest_runner.py")
     add_test(NAME test_kangle
         COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"

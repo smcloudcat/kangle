@@ -288,6 +288,11 @@ def run(binary):
         cfg = cfg.replace("<map path='/h1' extend='server:http' confirm_file='0' allow_method='*' replace='/h1/' replace_value='/'/>", '')
         cfg = cfg.replace('</config>', "<vh name='http' doc_root='www' inherit='on'><host>http.test</host><map path='/' extend='server:http' confirm_file='0' allow_method='*'/></vh></config>")
         cfg = cfg.replace('</config>', "<vh name='fresh' doc_root='www' inherit='on'><host>fresh.test</host><map path='/' extend='server:fresh' confirm_file='0' allow_method='*'/></vh></config>")
+        # A host served locally, so the oversized-header case proves the request
+        # was refused rather than merely failing somewhere upstream.
+        cfg = cfg.replace('</config>', "<vh name='static' doc_root='www' inherit='on'><host>static.test</host></vh></config>")
+        with open(root+'/www/ok.txt', 'w') as f:
+            f.write('ok')
         with open(root+'/etc/config.xml', 'w') as f:
             f.write(cfg)
         log = open(root+'/console.log', 'wb')
@@ -462,6 +467,58 @@ def run(binary):
         check(not refused or all(sid in sent_ids for sid, _ in refused),
               'only streams this client opened are refused')
         budget.sock.close()
+        # Request budget: the decoded header list is capped at 1 MiB, and the
+        # count is of decoded name+value bytes. Fields wider than 4096 bytes are
+        # dropped (or, when HPACK indexed them, end the connection) before they
+        # reach that sum, so the cap has to be probed with many narrow fields.
+        def header_list(fields, width, authority):
+            huge = H2Client(tlsport, tls=True)
+            huge.cn.send_headers(1, [(':method', 'GET'), (':scheme', 'https'),
+                (':authority', authority), (':path', '/ok.txt')]
+                + [('x-pad-%d' % index, 'a' * width) for index in range(fields)], end_stream=True)
+            goaway, torn_down, answered, buffer = None, False, False, b''
+            try:
+                huge.flush()
+            except OSError:
+                # Refused while it is still arriving: the peer stops reading a
+                # block it will reject instead of draining it.
+                torn_down = True
+            deadline = time.time() + 10
+            while not torn_down and time.time() < deadline and goaway is None and not answered:
+                huge.sock.settimeout(max(.1, deadline - time.time()))
+                try:
+                    data = huge.sock.recv(65536)
+                except socket.timeout:
+                    break
+                except OSError:
+                    torn_down = True
+                    break
+                if not data:
+                    torn_down = True
+                    break
+                buffer += data
+                while len(buffer) >= 9:
+                    length = int.from_bytes(buffer[:3], 'big')
+                    if len(buffer) < 9 + length:
+                        break
+                    if buffer[3] == 0x1:  # HEADERS: the request produced a response
+                        answered = True
+                    elif buffer[3] == 0x7 and length >= 8:  # GOAWAY
+                        goaway = int.from_bytes(buffer[13:17], 'big')
+                    buffer = buffer[9 + length:]
+            huge.sock.close()
+            return answered, goaway, torn_down
+
+        # ~900 KB decoded: parsed and answered, so the cap is a threshold.
+        answered, goaway, torn_down = header_list(250, 3600, 'static.test')
+        check(answered, 'a 900 KB decoded header list is still answered: goaway=%r teardown=%s'
+              % (goaway, torn_down))
+        # ~1.08 MB decoded: never answered. The connection ends without GOAWAY,
+        # which is why this asserts on the missing response, not a status code.
+        answered, goaway, torn_down = header_list(300, 3600, 'static.test')
+        check(not answered and (torn_down or goaway == 0xb),
+              'a decoded header list over 1 MiB never gets a response: answered=%s goaway=%r'
+              % (answered, goaway))
         for method in [b'GET', b'POST']:
             before = http_origin.closed_requests.get(b'/fresh-close', 0)
             result = raw(method+b' /fresh-close HTTP/1.1\r\nHost: fresh.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
