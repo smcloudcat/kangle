@@ -248,6 +248,60 @@ namespace kangle {
 		return kgl_connection_per_limit;
 	}
 };
+// Query parameters whose value must not reach the access log. The management
+// pages append the CSRF token to every form action URL, so the token is a real
+// query parameter on the wire - it cannot be kept out of the request line, but
+// it does not belong in a log that gets shipped, rotated and archived. Only
+// these names are masked: the mechanism is cheap, guessing at a general
+// "looks secret" rule is not.
+static bool is_credential_param(const char* name, size_t len) {
+	static const char* const names[] = { "_csrf", "password", "passwd", "pwd" };
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strlen(names[i]) == len && strncasecmp(name, names[i], len) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+// Copy a query string, replacing the value of a credential parameter with
+// three asterisks. The name and the separator stay so an operator can still
+// tell the field was sent, and every other parameter is written verbatim.
+// Bounded by len because the same helper serves a header value as well.
+static void append_masked_query(const char* query, size_t len, KStringBuf& l) {
+	size_t pos = 0;
+	while (pos < len) {
+		size_t end = pos;
+		while (end < len && query[end] != '&') {
+			end++;
+		}
+		const char* name = query + pos;
+		const char* eq = (const char*)memchr(name, '=', end - pos);
+		if (eq != NULL && is_credential_param(name, (size_t)(eq - name))) {
+			l.write_all(name, (int)(eq - name) + 1);
+			l.WSTR("***");
+		} else {
+			l.write_all(name, (int)(end - pos));
+		}
+		if (end >= len) {
+			break;
+		}
+		l.WSTR("&");
+		pos = end + 1;
+	}
+}
+// A same-origin Referer carries the whole page URL, including the query of the
+// form action that produced it, so the same names are masked there. Everything
+// before the query is written verbatim: the referer column must stay readable.
+static void append_log_referer(const char* referer, int len, KStringBuf& l) {
+	const char* q = (const char*)memchr(referer, '?', (size_t)len);
+	if (q == NULL) {
+		l.write_all(referer, len);
+		return;
+	}
+	int prefix = (int)(q - referer) + 1;
+	l.write_all(referer, prefix);
+	append_masked_query(referer + prefix, (size_t)(len - prefix), l);
+}
 void log_access(KHttpRequest* rq) {
 	//printf("log_access=[%p]\n", rq);
 	int log_radio = conf.log_radio;
@@ -326,7 +380,8 @@ void log_access(KHttpRequest* rq) {
 #endif
 		l << url->path;
 	if (url->param) {
-		l << "?"_CS << url->param;
+		l << "?"_CS;
+		append_masked_query(url->param, strlen(url->param), l);
 	}
 	switch (rq->sink->data.http_version) {
 	case 0x200:
@@ -354,7 +409,7 @@ void log_access(KHttpRequest* rq) {
 #endif
 	l.WSTR(" \"");
 	if (rq->get_http_value(kgl_header_referer, &referer)) {
-		l.write_all(referer.data, (int)referer.len);
+		append_log_referer(referer.data, (int)referer.len, l);
 	} else {
 		l.WSTR("-");
 	}
