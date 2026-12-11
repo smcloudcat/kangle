@@ -519,6 +519,37 @@ def run(binary):
         check(not answered and (torn_down or goaway == 0xb),
               'a decoded header list over 1 MiB never gets a response: answered=%s goaway=%r'
               % (answered, goaway))
+        # A-21: the field-count cap applies to HTTP/2 as well, but as a stream
+        # reset that leaves the connection usable, unlike the HTTP/1 drop.
+        crowded = H2Client(tlsport, tls=True)
+        sid = crowded.request('/ok.txt', headers=[
+            (':method', 'GET'), (':scheme', 'https'), (':authority', 'static.test'),
+            (':path', '/ok.txt')] + [('x-pad-%d' % index, 'v') for index in range(1100)])
+        crowded.receive(lambda: sid in crowded.reset or sid in crowded.headers)
+        check(sid in crowded.reset,
+              'A-21: more than 1024 header fields reset the stream, got headers=%r'
+              % crowded.headers.get(sid))
+        again = crowded.request('/ok.txt', headers=[
+            (':method', 'GET'), (':scheme', 'https'), (':authority', 'static.test'),
+            (':path', '/ok.txt')])
+        crowded.receive(lambda: again in crowded.headers or again in crowded.reset)
+        check(crowded.headers.get(again, {}).get(':status') == '200',
+              'the connection still serves a normal request after the reset')
+        # Deliberately a fresh connection: after a block is refused mid-way the
+        # peer keeps its HPACK encoder state, and reusing the connection makes the
+        # next large block decode into wrong header names (H2-01, reproducible,
+        # root cause not yet established). The threshold itself is what this
+        # check is about, so it must not depend on that defect.
+        crowded.sock.close()
+        crowded = H2Client(tlsport, tls=True)
+        tight = crowded.request('/ok.txt', headers=[
+            (':method', 'GET'), (':scheme', 'https'), (':authority', 'static.test'),
+            (':path', '/ok.txt')] + [('y-pad-%d' % index, 'v') for index in range(1000)])
+        crowded.receive(lambda: tight in crowded.headers or tight in crowded.reset)
+        check(crowded.headers.get(tight, {}).get(':status') == '200',
+              '1000 fields are still served, so 1024 is the threshold: %r %r'
+              % (crowded.headers.get(tight), crowded.body.get(tight, b'')[150:400]))
+        crowded.sock.close()
         for method in [b'GET', b'POST']:
             before = http_origin.closed_requests.get(b'/fresh-close', 0)
             result = raw(method+b' /fresh-close HTTP/1.1\r\nHost: fresh.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')

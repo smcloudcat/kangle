@@ -1,0 +1,30 @@
+docs: audit the budget ledger row by row, and measure the header field limits
+
+Measuring the ledger's rows has now found an error every time: batch 44 fixed
+two, batch 47 fixed one, and this pass fixed four more. The ledger was written
+from reading configuration names, not from running the code, so the plan here
+is to make the remaining rows true before adding more tests.
+
+Corrections:
+  * a single header over MAX_HEADER_ATTR_VAL_SIZE does not drop the field, it
+    makes the parse fail and the connection is dropped without a response
+  * KHTTP_MAX_FIELD_COUNT is not HTTP/2 and HTTP/3 only: HTTP/1 goes through the
+    same validation and drops the connection; HTTP/2 resets the stream with
+    PROTOCOL_ERROR and keeps the connection
+  * <timeout connect> defaults to 0 and inherits <timeout rw>; 10 was wrong
+  * <min_free_thread> has no default value, not "see the console"
+  * idle reclamation closes min(32, idle/8), at least one, not "see work.cpp"
+  * the HTTP/3 rows cannot be verified here: ENABLE_HTTP3 is undefined in this
+    build, so they are marked as source-only instead of silently uncovered
+
+header_field_limits_regression.py pins both limits from both sides, with the
+connection-drop outcome and a health check afterwards. Negative controls: raising
+MAX_HEADER_ATTR_VAL_SIZE or KHTTP_MAX_FIELD_COUNT makes the matching assertion
+fail exactly.
+
+While measuring, a separate defect surfaced: after a stream is reset for too
+many fields, a later large header block on the same connection decodes into
+wrong names (403 "cann't find such content-type"), reproducible twice, while a
+fresh connection serves it. That is recorded as H2-01 in docs/limits.md with
+the operational advice to rebuild the connection; the threshold check uses a
+fresh connection so it does not depend on the defect. Root cause not yet found.

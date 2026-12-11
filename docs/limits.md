@@ -13,23 +13,24 @@
 | 单 IP 拒绝 | `<connect per_ip_deny>` | `0`（否） | `kgl_on_new_connection` | 命中 `max_per_ip` 时把该 IP 加入动态黑名单 | 同上 |
 | 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，新连接不再复用（`no_keep_alive`） | 未覆盖 |
-| 空闲连接回收 | 由 `connect.max` 触发，`KGL_IDLE_CLOSE_COUNT` | 见 `src/work.cpp` | `kselector_manager_close_idle` | 关闭空闲连接以腾出名额，计数随后回落 | `idle_reclaim_regression.py` |
+| 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落 | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
 | 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
-| 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager` | 该字段被丢弃或请求被拒 | 间接（`request_budget` 用满宽字段） |
+| 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager::add_header`（返回 NULL，`KSink::parse_header` 把它当 false） | **解析失败，关闭连接**（不是丢弃该字段） | `header_field_limits_regression.py` |
 | 单个头部字段（HTTP/2） | 编译期常量 | 4096 字节（解码后） | `KHttp2::state_field_len` | 字段被丢弃；若该字段还带着 HPACK 增量索引，则关闭连接（`ENHANCE_YOUR_CALM`） | `http_protocol_integration.py`（超宽字段会被丢弃而不计入列表预算） |
-| 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | HTTP/2、HTTP/3 头部处理 | 流被拒绝 | 未覆盖 |
+| 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | `KHttpHeaderValidation::field`（HTTP/1 经 `KSink::parse_header`、HTTP/2 经 `state_process_header`、HTTP/3 经 `KHttp3Sink`） | HTTP/1：**关闭连接**；HTTP/2：`RST_STREAM(PROTOCOL_ERROR)`，连接存活；HTTP/3：流被重置（另有 64 KiB 字节上限） | `header_field_limits_regression.py`、`http_protocol_integration.py` |
 | 头部块（HTTP/2） | 编译期常量（日志名 `http2_max_header_size`） | 1 MiB（解码后 name+value） | `KHttp2::state_process_header` | 关闭连接，**不发送 GOAWAY**（实测），拒绝发生在块仍在到达时 | `http_protocol_integration.py` |
 | CONTINUATION 帧数（HTTP/2） | `KGL_HTTP_V2_MAX_CONTINUATIONS` | 128 | `KHttp2::handle_continuation` | `ENHANCE_YOUR_CALM`，关闭连接 | 未覆盖（探测中 1010 个 3.6 KB 字段约 140 帧时触发） |
-| 头部块（HTTP/3） | `es_max_header_list_size` | 64 KiB | nghttp3 设置 | 同 HTTP/2 | 未覆盖 |
+| 头部块（HTTP/3） | `es_max_header_list_size` | 64 KiB | nghttp3 设置（`KHttp3::init`） | 同 HTTP/2；另有 `KHttp3` 自身的 64 KiB 字节累计上限 | **无法验证：本构建 `ENABLE_HTTP3` 未定义**（需 LSQUIC+BoringSSL），仅源码核对 |
 | 并发流（HTTP/2） | 编译期常量 `KGL_HTTP_V2_DEFAULT_MAX_STREAM` | 128 | `KHttp2::state_header_block` | `RST_STREAM(REFUSED_STREAM)` | `http_protocol_integration.py` |
 | 请求体（构建上游请求时长度未知） | 根级 `<max_post_size>` | 8 MiB | FastCGI 转发前的临时文件（`new_tempfile_input_stream`） | 413 | `body_budget_regression.py` |
 | 请求体（HTTP/1，含 chunked 与带 Content-Length） | 无上限（按流式转发） | — | — | 依赖上游与 `timeout rw` | `body_budget_regression.py`（证明上限不适用于这一路） |
 | IO worker 并发 | `<io max>` / `<io worker>` | `0` / `2` | `kasync_worker_set` | 任务排队等待 worker | — |
 | IO 缓冲 | `<io buffer>` | 256 KiB | 各处 `aio_alloc_buffer` | 单缓冲上限，不是总量 | — |
-| 线程池下限 | `<min_free_thread>` | 见控制台 | `kthread_flush` | 空闲线程低于此值时补充 | — |
+| 线程池下限 | `<min_free_thread>` | `0`（未配置） | `kthread_flush` | 空闲线程低于此值时补充 | — |
 | 上游请求队列 | 模块/`request_queue` 的 `max_worker`/`max_queue` | 由调用方给定 | `KRequestQueue::start` | 503 “Server is busy.” / 排队超时 503 | — |
-| 读写/连接超时 | `<timeout rw/connect>` | 60 / 10 秒 | 连接建立与读写 | 关闭连接 | 多处 |
+| 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
+| 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`（下限 2 秒） | `selector_manager_set_timeout` | 连接建立失败 | 未覆盖 |
 | Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
 | 认证失败延迟 | `<auth_delay>` | 5 秒 | `send_auth2` / `KAuthSource::Open` | 该请求的 fiber 与连接被挂起，不占工作线程 | 未覆盖（另有 `rate_budget_regression.py` 限制尝试次数） |
 
@@ -42,6 +43,8 @@
 **HTTP/2 的并发流是“拒绝”不是“排队”。** 超出的流直接 `REFUSED_STREAM`，客户端按协议可以安全重试；这也意味着单连接突发大量请求时，多出来的部分要靠客户端重试而不是服务端缓冲。
 
 **HTTP/2 的头部上限是“解码后”的，而且不止一层。** 单字段超过 4096 字节会被丢弃（带 HPACK 增量索引时直接关连接），所以字段宽度先被削掉；真正的 1 MiB 列表上限只能靠大量窄字段累加，累加到上限时服务端在块还在到达的过程中就断开，**不发送 GOAWAY**。另外还有 128 个 CONTINUATION 帧的上限，字段足够多时它会先于字节上限触发。
+
+**头部字段数超限后，同一条 HTTP/2 连接不再是可信状态。** 超过 1024 个字段时服务端只 `RST_STREAM(PROTOCOL_ERROR)`、连接保留（见上表）。但实测发现：此后在同一条连接上再发一个**同样很大**的头部块，会被解成错误的字段名，静态资源返回 `403 cann't find such content-type`；换一条新连接则正常 200。两次复现，根因尚未定位（与 HPACK 动态表状态分叉的表现一致，但未证实）。当前结论只有一条可操作建议：**客户端或前置代理在收到这类 `RST_STREAM` 之后应重建连接**，不要继续复用。
 
 **头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
 
@@ -70,6 +73,7 @@ python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流�
 python3 test/connect_admission_regression.py build/kangle   # 连接上限
 python3 test/rate_budget_regression.py build/kangle         # 按 IP 的请求速率（需显式配置）
 python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是空闲超时（约 25 秒）
+python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与字段数（HTTP/1）
 ```
 
 `request_budget_regression.py` 的写法是“阈值两侧各测一次”：3 MB 的头部块必须被正常服务（证明拒绝不是因为装置坏了），5 MB 必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。
