@@ -404,6 +404,11 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/auth_delay_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(auth_delay PROPERTIES TIMEOUT 120 LABELS "integration")
+    # Pure HTTP against a local origin: no TLS, no h2, no OpenSSL CLI.
+    add_test(NAME queue_budget
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/queue_budget_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(queue_budget PROPERTIES TIMEOUT 180 LABELS "integration")
     # Only the HTTP/2 half of the body budget needs the h2 client and a TLS
     # listener; the HTTP/1 assertions use nothing beyond the standard library.
     execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c "import h2, h2.config, h2.connection, h2.events; assert tuple(int(n) for n in h2.__version__.split('.')[:2]) >= (3, 2)"

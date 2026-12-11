@@ -29,7 +29,10 @@
 | 缓冲读块大小 | `<io buffer>` | 256 KiB（向上对齐到 1024） | `HttpFiber`、`KStaticFetchObject`、`KBigObjectContext` 的缓冲读循环 | **不是上限**：只决定每次 read/write 的块大小，1 MiB 响应在 `buffer=1024` 时照样逐字节完整；走 sendfile 的路径完全不使用它。**也没有下限**：配成 `0` 会让缓冲读读到 0 字节立即中断，TLS 静态响应在响应中掉线（见下） | `io_budget_regression.py` |
 | 空闲线程保留水位 | `<min_free_thread>` | `0` | `kthread_flush`（维护循环每 6 秒调用一次） | 空闲线程数**高于**水位、且已空闲超过 60 秒的线程被回收；低于水位**不会**创建线程（线程按需创建）。与“空闲线程低于此值时补充”正好相反 | 源码核对 |
 | DNS 解析池（`<dns worker>`） | 同名属性 | `8` | `kasync_worker_init`（`conf.dnsWorker`） | **在本构建中无效**：与 `<io worker>` 同源，没有任何提交点。真正的解析走 `kaddr.c` 的 `addr_worker`：**4 线程、队列 64**，编译期常量。队列满时**不排队**——缓存刷新直接放弃（继续用旧地址），新解析立刻以失败回调（`async_addr_worker(cn, -1)`） | 源码核对 |
-| 上游请求队列 | `<per_queue max_worker max_queue>` 等 | `1` / `0` | `KRequestQueue::start` → `kfiber_mutex_try_lock` | `max_queue` 是该队列的**并发总数**（执行中 + 等待中）上限，`0` = 不限；达到上限立即 503 “Server is busy.”；等待超过 `<timeout rw>` 秒（默认 60、下限 5）则 503 “Wait in queue time out.”。`max_worker` 小于 1 会被抬到 1 | 源码核对 |
+| 上游请求队列 | `<per_queue max_worker max_queue>` / `<mark module="queue">` | `1` / `0` | `KRequestQueue::start` → `kfiber_mutex_try_lock` | `max_queue` 是该队列的**并发总数**（执行中 + 等待中）上限，`0` = 不限；`count >= max_queue` 时**立即** 503 “Server is busy.”，不排队。否则进入队列后**无期限地**等一个 worker 槽位，拿到槽位之后才比较耗时：超过 `<timeout rw>` 秒就丢弃并回 503 “Wait in queue time out.”——**这不是超时中断，而是事后判定**（实测 `rw=5` 下等满 10.7 秒才回 503）。`max_worker` 小于 1 会被抬到 1 | `queue_budget_regression.py` |
+| 内存缓存预算 | `<cache memory>` | `1G` | `KCache::flush`（GC 线程每 5 秒调用一次，见 `garbage_c.cpp`） | **软预算**：按字节从最久未用的对象开始回收，直到总量 ≤ 该值；`refs > 1`（正在被服务的对象）会被跳过，两次 GC 之间可以超出。同一个数字还被当作**条目数上限**使用：`check_count_limit` 用 `memory / 1024` 作为最大条目数，所以把 `memory` 压到 1M 同时意味着最多 1024 个缓存对象 | 源码核对 |
+| 单个对象的内存缓存资格 | `<cache max_cache_size>` | `10M` | `KCacheStream`（响应存入内存缓存）、`HttpFiber`（分片缓存入口，需 `cache_part` 且有磁盘缓存） | 大于该值的对象**不进内存缓存**——有磁盘缓存就写磁盘，没有就不缓存。它**不截断响应**：`max_cache_size` 配成 1 字节时 1 MiB 文件仍然逐字节完整 | 源码核对 |
+| 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接：实际会输出 `max_connect_info + 1` 行（判据是 `>` 而不是 `>=`），且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳** | 源码核对 |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
 | 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`（下限 2 秒） | `selector_manager_set_timeout` | 连接建立失败 | 未覆盖 |
 | Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
@@ -54,6 +57,14 @@
 **`<min_free_thread>` 是“最多留多少空闲线程”，不是“至少保留多少”。** 维护循环每 6 秒调用一次 `kthread_flush(min_free_thread)`：只要空闲线程数**高于**这个值，就把空闲超过 60 秒的线程结束掉（列表按空闲起始时间排序，遇到第一个还没到 60 秒的就停）。低于这个值时它什么也不做——线程是按需创建的，没有“补线程”的逻辑。把它理解成“最小线程池”会得出完全相反的容量预期。
 
 **`max_keep_alive` 是在 accept 时一次性判定的。** 计数用当时的活动连接总数：已经达到 `max_keep_alive` 时新接受的连接被标记为不可复用，响应带 `Connection: close` 并在响应体写完后关闭；已经服务中的连接不会被追溯标记。因此它不是“最多保留 N 条空闲连接”，也不会主动踢掉空闲连接——那件事由空闲回收（`connect.max` 触发）负责。
+
+**上游队列的“等待超时”是事后判定，不是中断。** 进入队列前先比 `max_queue`：`count >= max_queue` 就**立刻**回 503 “Server is busy.”，连等都不等。没满则 `count++` 并把 fiber 挂到 worker 槽位的等待队列上，**这一步没有期限**；等到槽位之后 `HttpFiber` 才用 `kgl_current_msec - begin_lock_time` 和 `conf.time_out` 比较，超了就丢弃并回 503 “Wait in queue time out.”。所以一条请求可以等很久、然后在轮到自己时才被告知“排队超时”——实测 `<timeout rw>5</timeout>`、`max_worker=1 max_queue=2`，占住 worker 的请求跑了 11 秒，排队的那条在 **10.7 秒**才收到 503，而不是第 5 秒。`max_queue` 的语义也因此值得注意：它是**并发总数**（执行中 + 等待中），不是“等待队列长度”；`0` 才是不限。
+
+**`<cache memory>` 是软预算，而且一个数字管两件事。** 它由 GC 线程每 5 秒用一次 `KCache::flush` 执行：按字节从最久未用的对象开始回收，直到总量不超过该值；`refs > 1`（正在被服务的对象）会被跳过，因此两次 GC 之间可以超出，突发流量下内存峰值会高于配置值。更意外的是同一个数字还被当成**条目数上限**：`check_count_limit` 取 `memory / 1024` 作为最大缓存条目数。把 `memory` 调到 `1M` 想“只缓存 1 MB”时，实际同时把条目数压到了 1024 条——对大量小对象的站点，先撞到的往往是条目数而不是字节数。
+
+**`<cache max_cache_size>` 是内存缓存的入场券，不是响应大小限制。** 大于它的对象不进内存缓存（有磁盘缓存就写磁盘，否则直接不缓存），但响应本身不会因此被截断：配成 1 字节时 1 MiB 文件照样逐字节完整。这也是 `docs/config.md` 里“超过后转入分片缓存”的真实条件——既要 `cache_part=1`，也要有磁盘缓存。
+
+**`max_connect_info` 只影响管理页的行数，而且会多给一行。** 两个迭代器都在**递增之前**判 `total_count > max_connect_info`，所以实际输出 `max_connect_info + 1` 行；`count` 只在通过 `vh` 过滤之后才递增，所以带 `?vh=` 查看时限制的是该 vhost 的行数。它既不影响连接接纳，也不影响任何请求预算——名字里的 “connect” 容易让人误会成连接数上限。
 
 **头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
 
@@ -85,6 +96,7 @@ python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是�
 python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与字段数（HTTP/1）
 python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
 python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
+python3 test/queue_budget_regression.py build/kangle       # 队列满立即 503，排队“超时”是事后判定（约 35 秒）
 ```
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
