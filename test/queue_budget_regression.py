@@ -124,6 +124,7 @@ class Instance:
 
     def request(self, results, key):
         begin = time.monotonic()
+        wall_begin = time.time()
         status, body = None, b''
         conn = None
         try:
@@ -137,7 +138,9 @@ class Instance:
             # Recorded, not swallowed: a thread that died on a non-OSError (a
             # malformed status line, say) used to leave `results` without the
             # key and show up only as a KeyError far from the real cause.
-            body = repr(error).encode()
+            body = ('%r; monotonic=%.2fs realtime=%.2fs' %
+                    (error, time.monotonic() - begin,
+                     time.time() - wall_begin)).encode()
         finally:
             if conn is not None:
                 conn.close()
@@ -262,7 +265,7 @@ def run_wide_queue(binary, checks):
             assert elapsed_c > RW + 1.5, \
                 '%s was refused after %.2fs - it was not queued' % (key, elapsed_c)
         assert results['A'][0:2] == (200, b'x' * HOLD), \
-            'wide queue worker owner must succeed: %r' % results['A']
+            'wide queue worker owner must succeed: %r' % (results['A'],)
     finally:
         instance.close()
 

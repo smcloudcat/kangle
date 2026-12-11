@@ -165,12 +165,13 @@ class Instance:
         raise AssertionError('listener did not become ready: %s' % self.tail())
 
     def close(self):
-        stop_server(self.proc, self.executable)
         try:
-            self.log.close()
-        except OSError:
-            pass
-        shutil.rmtree(self.root, ignore_errors=True)
+            stop_server(self.proc, self.executable)
+        finally:
+            try:
+                self.log.close()
+            finally:
+                shutil.rmtree(self.root, ignore_errors=True)
 
 
 def expect(condition, message):
@@ -183,8 +184,8 @@ def expect(condition, message):
 passed = 0
 
 
-def run_case(binary, label, timeout_attr, expected):
-    instance = Instance(binary, timeout_attr)
+def run_case(binary, label, timeout_attr, expected, instance_factory=Instance):
+    instance = instance_factory(binary, timeout_attr)
     try:
         instance.wait_ready()
         low = expected - max(0.5, expected * 0.1)
@@ -196,7 +197,7 @@ def run_case(binary, label, timeout_attr, expected):
         # full timeout counts; the server keeps accepting requests, so a retry
         # costs one more wait and no new process.
         for attempt in range(4):
-            elapsed, status, body = instance.get('dead.test')
+            elapsed, status, body = instance.get('dead.test', timeout=high + 2)
             expect(status == 504,
                    '%s: the blackholed upstream is reported as a gateway'
                    ' timeout, got %r (%r)' % (label, status, body[:120]))
@@ -240,9 +241,13 @@ def check_duplicate_timeout_rw(binary):
         with socket.create_connection(('127.0.0.1', instance.port), timeout=5) as sock:
             sock.sendall(b'GET /ok.txt HTTP/1.1\r\nHost: ready.test\r\nX-Pad: ')
             started = time.monotonic()
+            wall_started = time.time()
             readable, _, _ = select.select([sock], [], [], 6.5)
             expect(not readable,
-                   'connect-only update reset rw=8 to the 5-second floor')
+                   'inactive header became readable before rw=8: monotonic=%.2fs'
+                   ' realtime=%.2fs; %s'
+                   % (time.monotonic() - started, time.time() - wall_started,
+                      instance.tail()))
             readable, _, _ = select.select([sock], [], [], 4)
             expect(bool(readable), 'rw=8 no longer closes an inactive header')
             try:
@@ -256,7 +261,63 @@ def check_duplicate_timeout_rw(binary):
         instance.close()
 
 
+def fixture_self_check():
+    """Exercise real run_case control flow without a server or external route."""
+    import contextlib
+    import io
+
+    class FakeInstance:
+        def __init__(self, replies, ready_error=False):
+            self.replies = iter(replies)
+            self.calls = 0
+            self.closed = False
+            self.ready_error = ready_error
+
+        def wait_ready(self):
+            if self.ready_error:
+                raise AssertionError('synthetic readiness failure')
+
+        def get(self, host, path='/index.html', timeout=120):
+            if host == 'ready.test':
+                return 0, 200, b'ready'
+            assert timeout == 5.2, 'per-request deadline was not bounded'
+            self.calls += 1
+            return next(self.replies)
+
+        def close(self):
+            self.closed = True
+
+    scenarios = (
+        ([(2, 504, b'')], False, None, 1),
+        ([(0.1, 504, b''), (2, 504, b'')], False, None, 2),
+        ([(0.1, 504, b'')] * 4, False, 'four attempts', 4),
+        ([(6, 504, b'')], False, 'wanted at most', 1),
+        ([(2, 200, b'wrong')], False, 'gateway timeout', 1),
+        ([], True, 'synthetic readiness', 0),
+    )
+    global passed
+    saved_passed = passed
+    try:
+        for replies, readiness, failure, calls in scenarios:
+            fake = FakeInstance(replies, readiness)
+            caught = None
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    run_case('', 'self-check', '', 2,
+                             instance_factory=lambda *_: fake)
+                except AssertionError as error:
+                    caught = str(error)
+            assert (caught is None if failure is None else
+                    caught is not None and failure in caught), (failure, caught)
+            assert fake.calls == calls, (fake.calls, calls)
+            assert fake.closed, 'run_case leaked fixture on exit'
+    finally:
+        passed = saved_passed
+    print('connect timeout fixture: 6 deterministic scenarios passed')
+
+
 def main(binary):
+    fixture_self_check()
     check_duplicate_timeout_rw(binary)
     for label, timeout_attr, expected in CASES:
         run_case(binary, label, timeout_attr, expected)
