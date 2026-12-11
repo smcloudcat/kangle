@@ -150,6 +150,13 @@ void on_io_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 		conf.io_buffer = get_size(attr.get_string("buffer", "256K"));
 	}
 	conf.io_buffer = kgl_align(conf.io_buffer, 1024);
+	if (conf.io_buffer < 1024) {
+		// A zero-sized buffer makes the buffered read loop read 0 bytes on its
+		// first pass, treat that as EOF and drop the connection mid-response:
+		// no status code, no 5xx, just a closed socket (see docs/limits.md).
+		// 1024 is the alignment unit, so one unit is the smallest usable block.
+		conf.io_buffer = 1024;
+	}
 	if (conf.ioWorker == NULL) {
 		conf.ioWorker = kasync_worker_init(conf.worker_io, conf.max_io);
 	} else {

@@ -278,13 +278,13 @@ def check_keep_alive_watermark(binary, openssl, checks):
 
 
 def check_zero_buffer(binary, openssl, checks):
-    """`<io buffer>` has no lower clamp; 0 must not turn into a silent short 200.
+    """`<io buffer>` is clamped to one alignment unit (1024 bytes).
 
-    Today a zero-sized buffer makes the buffered path read 0 bytes, see EOF and
-    abort, so the connection drops mid-response. That is a bad outcome but an
-    honest one; the invariant pinned here is only that it never *looks* like a
-    complete success. If the knob ever gains a lower clamp this check has to be
-    updated together with docs/limits.md.
+    It used to have no lower bound: a zero-sized buffer made the buffered read
+    loop read 0 bytes on its first pass, treat that as EOF and drop the
+    connection mid-response - no status code, no 5xx, just a closed socket.
+    The clamp keeps a misconfigured server honest, so the body must now arrive
+    whole instead of the connection dying.
     """
     instance = Instance(binary, openssl, '<connect/>\n<io buffer="0"/>', checks)
     try:
@@ -296,9 +296,10 @@ def check_zero_buffer(binary, openssl, checks):
             body = instance.read_body(sock, rest, length)
             assert status == 200 and body == PAYLOAD, \
                 'buffer=0 returned a short or broken 200: %d bytes of %d' % (len(body), len(PAYLOAD))
-            checks.append('buffer=0 serves the full body (the knob gained a lower clamp)')
+            checks.append('buffer=0 serves the full body (clamped to 1024)')
         except (EOFError, OSError) as error:
-            checks.append('buffer=0 fails loudly instead of a short 200: %r' % error)
+            raise AssertionError('buffer=0 dropped the connection: the lower clamp is gone: %r'
+                                 % error)
         finally:
             sock.close()
         instance.expect(instance.proc.poll() is None, 'the process survived buffer=0')
