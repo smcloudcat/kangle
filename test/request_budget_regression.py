@@ -8,12 +8,19 @@ file; no external network access.
 What is proven here:
   * an ordinary request is served, so a refusal below cannot come from a broken
     fixture (control)
-  * a 3 MB header block below the cap is still served, so the cap is a
-    threshold and not a blanket refusal of everything large
-  * a 5 MB header block is refused: the client never gets a 200, the connection
-    is closed, and no part of the oversized block is echoed back
+  * a header block of **exactly** MAX_HTTP_HEAD_SIZE (4 MiB) is still served,
+    so the cap is a threshold at that value and not a blanket refusal of large
+    headers -- nor is it lower than the documented number
+  * a block one byte above it is refused: the client never gets a 200 and
+    nothing from the oversized block is echoed back.  Raising the constant
+    would make this case succeed, lowering it would break the case above, so
+    the pair pins the value from both sides
   * the service is still healthy afterwards, so the refusal tore down one
     connection rather than the process
+
+The boundary is exact because the receive buffer doubles from MAX_HTTP_CHUNK_SIZE
+(8192) and 8192 * 2**9 == 4194304, so the last stop is precisely the cap; the
+empirically largest served block is 4194304 bytes.
 
 The HTTP/2 concurrent-stream budget is covered next to the protocol tests, in
 test/http_protocol_integration.py, because it needs the same h2 client.
@@ -37,7 +44,6 @@ from runtime_fixture import copy_server, stop_server
 if sys.flags.optimize:
     raise SystemExit('request budget regression refuses optimized Python (-O/PYTHONOPTIMIZE)')
 
-HEADER_VALUE_CAP = 65500   # MAX_HEADER_ATTR_VAL_SIZE, per field
 HEADER_BLOCK_CAP = 4 * 1024 * 1024  # MAX_HTTP_HEAD_SIZE, whole block
 
 
@@ -81,14 +87,48 @@ def main():
             finally:
                 conn.close()
 
-        def padded_request(count):
-            """Headers of `count` fields just under the per-field cap."""
-            value = b'a' * (HEADER_VALUE_CAP - 40)
-            head = [b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n']
-            for index in range(count):
-                head.append(b'X-Pad-%d: ' % index + value + b'\r\n')
-            head.append(b'Connection: close\r\n\r\n')
-            return b''.join(head)
+        def header_block(total):
+            """A GET whose header block (request line through final CRLF) is
+            exactly `total` bytes, however the cap happens to be set."""
+            prefix = b'GET /index.html HTTP/1.1\r\nHost: localhost\r\n'
+            suffix = b'Connection: close\r\n\r\n'
+            middle = total - len(prefix) - len(suffix)
+            assert middle > 0, 'a %d byte block is smaller than its own frame' % total
+            fields = []
+            index = 0
+            while middle > 66000:
+                line = b'X-Pad-%d: ' % index + b'a' * 65000 + b'\r\n'
+                fields.append(line)
+                middle -= len(line)
+                index += 1
+            shim = b'X-Pad-%d: \r\n' % index
+            value = middle - len(shim)
+            assert value > 0, 'a %d byte block leaves no room for a value' % total
+            fields.append(b'X-Pad-%d: ' % index + b'a' * value + b'\r\n')
+            block = prefix + b''.join(fields) + suffix
+            assert len(block) == total, (len(block), total)
+            return block
+
+        def reply_of(raw):
+            """Send one raw request on its own connection, return the status line."""
+            sock = socket.create_connection(('127.0.0.1', port), timeout=20)
+            try:
+                try:
+                    sock.sendall(raw)
+                except OSError:
+                    return b''
+                head = b''
+                try:
+                    while b'\r\n\r\n' not in head:
+                        piece = sock.recv(4096)
+                        if not piece:
+                            break
+                        head += piece
+                except OSError:
+                    return b''
+                return head
+            finally:
+                sock.close()
 
         log = (root / 'console.log').open('wb')
         proc = subprocess.Popen([executable, '-n', '-g'], stdout=log, stderr=log)
@@ -107,37 +147,29 @@ def main():
                 time.sleep(.05)
             expect(True, 'an ordinary request is served')
 
-            # Just below the block cap: still parsed and answered.
-            small = padded_request(60)          # ~3 MB
-            expect(len(small) < HEADER_BLOCK_CAP,
-                   'the control block stays below the %d byte cap: %d'
-                   % (HEADER_BLOCK_CAP, len(small)))
-            sock = socket.create_connection(('127.0.0.1', port), timeout=20)
-            try:
-                sock.sendall(small)
-                head = b''
-                while b'\r\n\r\n' not in head:
-                    piece = sock.recv(4096)
-                    if not piece:
-                        break
-                    head += piece
-                expect(head.startswith(b'HTTP/1.1 200'),
-                       'a 3 MB header block below the cap is served: %r' % head[:300])
-            finally:
-                sock.close()
+            # Exactly at the cap: the largest block the receive buffer can hold
+            # is still parsed and answered.  This is the upper side of the
+            # boundary; if the constant were lower this case would be dropped.
+            at_cap = header_block(HEADER_BLOCK_CAP)
+            expect(len(at_cap) == HEADER_BLOCK_CAP,
+                   'the control block is exactly the %d byte cap: %d'
+                   % (HEADER_BLOCK_CAP, len(at_cap)))
+            head = reply_of(at_cap)
+            expect(head.startswith(b'HTTP/1.1 200'),
+                   'a header block of exactly %d bytes is served: %r'
+                   % (HEADER_BLOCK_CAP, head[:300]))
 
-            # Above the cap: never served, connection closed, nothing echoed.
-            large = padded_request(100)         # ~5 MB
-            expect(len(large) > HEADER_BLOCK_CAP,
-                   'the oversized block exceeds the cap: %d' % len(large))
+            # One byte above it: never served, connection closed, nothing
+            # echoed.  If the constant were higher this case would succeed.
+            over = header_block(HEADER_BLOCK_CAP + 1)
+            expect(len(over) == HEADER_BLOCK_CAP + 1,
+                   'the oversized block is one byte past the cap: %d' % len(over))
             sock = socket.create_connection(('127.0.0.1', port), timeout=20)
-            sent = 0
             closed_early = False
             try:
                 try:
-                    for offset in range(0, len(large), 65536):
-                        sock.sendall(large[offset:offset + 65536])
-                        sent += min(65536, len(large) - offset)
+                    for offset in range(0, len(over), 65536):
+                        sock.sendall(over[offset:offset + 65536])
                 except OSError:
                     closed_early = True
                 reply = b''
@@ -152,10 +184,10 @@ def main():
             finally:
                 sock.close()
             expect(not reply.startswith(b'HTTP/1.1 200'),
-                   'an oversized header block is never served: %r' % reply[:40])
+                   'a header block one byte over the cap is never served: %r'
+                   % reply[:40])
             expect(closed_early or not reply,
                    'the oversized request is dropped without a success body')
-            expect(sent <= len(large), 'the client never sent more than it had')
 
             # The refusal cost one connection, not the process.
             expect(get() == (200, b'ok'), 'the service still answers after the refusal')

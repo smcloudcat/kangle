@@ -396,6 +396,11 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/digest_auth_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(digest_auth PROPERTIES TIMEOUT 120 LABELS "integration")
+    # 65537 challenges are needed to reach a 65536-entry cap; ~30 s on loopback.
+    add_test(NAME digest_session_limit
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/digest_session_limit_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(digest_session_limit PROPERTIES TIMEOUT 300 LABELS "integration")
     add_test(NAME header_read_timeout
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/header_read_timeout_regression.py"
             "$<TARGET_FILE:kangle>")

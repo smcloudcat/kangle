@@ -17,7 +17,7 @@ kangle 只有两种 HTTP 认证：`Basic` 与 `Digest`（`src/KHttpAuth.cpp`）�
 
 ## 二、Digest 的实际语义
 
-`test/digest_auth_regression.py` 的 18 项断言覆盖下表全部内容。
+`test/digest_auth_regression.py` 的 18 项断言覆盖下表前九行；最后一行（会话表上限）需要 65537 次质询，由 `test/digest_session_limit_regression.py` 单独钉住。
 
 | 项目 | 实际行为 | 与规范的关系 |
 | --- | --- | --- |
@@ -29,8 +29,19 @@ kangle 只有两种 HTTP 认证：`Basic` 与 `Digest`（`src/KHttpAuth.cpp`）�
 | 客户端绑定 | 会话记录**对端 IP**（`ksocket_addr_compare` 只比地址、不比端口），换 IP 即失效 | 规范未要求，额外的纵深防御 |
 | nonce | `hex(time)+hex(rand())`，服务端必须能在会话表中查到，否则即使应答算得对也拒绝 | — |
 | 会话有效期 | 300 秒（`MAX_SESSION_LIFETIME`），每第 6 个垃圾回收周期清理一次 | — |
-| 会话表上限 | 65536 项（`MAX_DIGEST_SESSION`），超出淘汰最久未活跃 | — |
+| 会话表上限 | 65536 项（`MAX_DIGEST_SESSION`）。**正好 65536 条时一条也不淘汰**，第 65537 条把最久未活跃的那条挤掉，每次只挤一条。LRU 顺序在每次成功校验时刷新（`lru.splice(lru.end(), …)`），所以先出局的是“最久没被用过”的会话，不是“最早创建”的 | — |
 | `stale` | 只在"口令正确但 nonce 会话无效"时置 `stale=true`；口令错时不置 | 符合语义 |
+
+### nonce 的随机部分有多宽
+
+`init()` 用 `hex(time(NULL)) + hex(rand())` 拼 nonce，随机部分就是 C 库 `rand()` 的取值。这个空间在 Windows 上只有 **15 位**（UCRT `RAND_MAX == 0x7fff`），在 Linux/glibc 上是 31 位。同一秒内的质询靠 `rand()` 区分，所以连发质询会撞 nonce：
+
+| 平台 | 结果 | 重复 |
+| --- | --- | --- |
+| Linux GCC 13.3（glibc） | 约 30 秒拿到 65537 个 | 多次运行 0 次、1 次重复（后者符合 2³¹ 空间的生日碰撞） |
+| Windows MSVC 19.44（UCRT） | 约 20 秒拿到 65537 个 | 发出 **约 69 000** 次质询才凑够，其中 **约 3300–4500 次重复**（约 6%） |
+
+撞上之后 `init()` 的行为是**静默丢弃**：`sessions.insert()` 返回失败就 `return`，既不创建会话也不报错。于是那个客户端拿到的 nonce 不在表里，它下一次带凭据的请求只会多发一次 `stale=true` 质询，用户无感。所以这不是安全问题（应答仍要算对，且绑对端 IP 与 URI），但它**削弱了“每个 nonce 唯一”这个前提**：Windows 上单位时间内能进入会话表的唯一 nonce 数远低于 `MAX_DIGEST_SESSION`（实测 6% 撞车）。具体成因没有逐项拆解——15 位的取值空间、以及多线程下 `rand()` 状态的独立性都可能贡献，但两者的份额未分开。`test/digest_session_limit_regression.py` 因此按“**不同** nonce 的个数”计数，并把重复次数打印出来。
 
 ### 已验证的两处弱点
 

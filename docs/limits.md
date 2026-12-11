@@ -14,7 +14,7 @@
 | 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，**新接受**的连接不再复用（`no_keep_alive` → `Connection: close` 并在响应后关闭）；已在服务的连接不受影响 | `io_budget_regression.py` |
 | 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落。**只清当前线程的 selector**：本线程没有空闲连接时，只向其他 selector 投递请求并在 100 ms 内最多投递一次，返回 0 ⇒ 本次 accept 直接 `kgl_connection_too_many`（连接被拒，清理在后台发生）。一次扫描没清到东西后，同一个 selector 在 100 ms 内不再重扫（`KSELECTOR_IDLE_RESCAN_MSEC`，用于跳过“还没挂读”的空闲连接） | `idle_reclaim_regression.py` |
-| 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
+| 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE`（**实际生效的是 `khttpd/include/khttp.h.in` 那一份**） | 4 MiB，且**含边界**：正好 4194304 字节仍被服务，多 1 字节即关连接 | 接收缓冲只扩到该值（`KHttpSink::get_read_buffer`）+ 解析时的累计长度判定（`KHttpSink::parse`） | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py`（恰好 4 MiB 与 4 MiB+1 各钉一次） |
 | 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
 | 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager::add_header`（返回 NULL，`KSink::parse_header` 把它当 false） | **解析失败，关闭连接**（不是丢弃该字段） | `header_field_limits_regression.py` |
 | 单个头部字段（HTTP/2） | 编译期常量 | 4096 字节（解码后） | `KHttp2::state_field_len` | 字段被丢弃；若该字段还带着 HPACK 增量索引，则关闭连接（`ENHANCE_YOUR_CALM`） | `http_protocol_integration.py`（超宽字段会被丢弃而不计入列表预算） |
@@ -36,8 +36,8 @@
 | 单个对象的内存缓存资格 | `<cache max_cache_size>` | `10M` | `KCacheStream`（响应存入内存缓存）、`HttpFiber`（分片缓存入口，需 `cache_part` 且有磁盘缓存） | 大于该值的对象**不进内存缓存**——有磁盘缓存就写磁盘，没有就不缓存。它**不截断响应**：`max_cache_size` 配成 1 字节时 1 MiB 文件仍然逐字节完整 | 源码核对 |
 | 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接，且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳**。此前判据是 `>`，会多列一行（`max+1`），第五十五批已改成 `>=` | 源码核对（改动为单行判据，管理页行为） |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
-| 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`（下限 2 秒） | `selector_manager_set_timeout` | 连接建立失败 | 未覆盖 |
-| Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
+| 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`；非 0 且小于 2 抬到 2（`KConfig::set_connect_time_out`） | `selector_manager_set_timeout` 把它设成 `KGL_LIST_CONNECT` 列表的**检查间隔**（`KAsyncFetchObject::InternalProcess` 里上游连接随后又被 `set_time_out(rw)` 覆盖了自身的 `tmo`） | 连接失败回 **504**（`Cann't connect to remote host`）。实测到不可达地址（192.0.2.1，TEST-NET-1）：`connect=2` → **6.0 s**，`connect=3` → **9.0 s**，`connect=1`（被抬到 2）→ 6.0 s，不写 `connect`（沿用 `rw=8`）→ **23.2 s**，`connect=5` 反而给出 10.6 s / 13.8 s 两种结果。前几项正好是配置值的 **3 倍**，`connect=5` 不是，**倍率关系尚未厘清**，所以只能确认“这个开关真的在起作用、默认沿用 `rw`”，不要把它当成精确的 N 秒预算 | 手工实测（未纳入 CTest：数值不稳定） |
+| Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项，**恰好 65536 条不淘汰**，第 65537 条把最久未活跃的那条挤掉 | `KHttpDigestAuth::init`（插入后 `sessions.size() > MAX_DIGEST_SESSION`） | 每次只淘汰一条，不是整表清空；LRU 顺序在每次成功校验时刷新（`lru.splice`），所以“未被使用”而非“最早创建”的先出局。会话本身 300 秒过期，由 GC 每第 6 拍清理一次 | `digest_session_limit_regression.py`（65537 次质询，两侧各钉一次）、`digest_auth_regression.py` |
 | 认证失败延迟 | `<auth_delay>` | 5 秒 | `send_auth2`、`KAuthSource::Open`（只对带了凭据的失败尝试生效，条件是 `RQ_HAS_AUTHORIZATION`） | `kfiber_msleep` 挂起该请求的 fiber，**不占工作线程**（`worker_thread=1` 时另一条监听仍在 0.03 秒内应答）；同一请求只命中两个调用点之一（配 2 秒得 2.06 秒，不是 4 秒）。**首个匿名质询不延迟** | `auth_delay_regression.py` |
 
 ## 二、这张表怎么读
@@ -45,6 +45,8 @@
 **“不接纳”与“超限响应”不是一回事。** 连接维度的超限发生在 HTTP 之前，所以没有状态码可给——服务端只能不 accept（或在已 accept 时立刻关闭）。请求维度的超限发生在解析之后，才有 4xx/5xx 可言。运维看日志时这条区别很重要：连接被拒不会出现在访问日志里。
 
 **HTTP/1 的头部超限是关连接，不是 431。** `KHttpSink::parse` 返回 `kgl_parse_error`，连接被丢弃，客户端看到的是连接重置而不是错误页。这是有意为之（解析失败时连请求行都可能不可信），但要清楚它和“返回 413/431”的观感不同。
+
+**`MAX_HTTP_HEAD_SIZE` 有两份定义，客户端请求只看 `khttpd` 那一份。** 同一个名字在 `include/global.h.in` 与 `khttpd/include/khttp.h.in` 里各写了一遍，值都是 4194304。`KHttpSink`（客户端请求解析）拿到的是 khttpd 那一份；`KAsyncFetchObject`、`KHttpUpstream`（解析上游响应）拿到的是 global 那一份。实测把 `include/global.h.in` 里的值改成 1 MiB 重建后，4 MiB 的客户端请求**照样被服务**；改 `khttpd` 那一份才生效——降到 1 MiB 时 4 MiB 的请求得不到任何响应，升到 8 MiB 时 4 MiB+1 的请求返回 200。两份值相同时没有行为差异，但只改一份会得到“上游与客户端上限不同”的状态，而且编译不报错：动这个常量时要两处一起改。
 
 **HTTP/2 的并发流是“拒绝”不是“排队”。** 超出的流直接 `REFUSED_STREAM`，客户端按协议可以安全重试；这也意味着单连接突发大量请求时，多出来的部分要靠客户端重试而不是服务端缓冲。
 
@@ -95,7 +97,8 @@
 想自己确认这些边界，最省事的是跑对应的测试：
 
 ```sh
-python3 test/request_budget_regression.py build/kangle      # HTTP/1 头部块
+python3 test/request_budget_regression.py build/kangle      # HTTP/1 头部块（恰好 4 MiB 与 4 MiB+1）
+python3 test/digest_session_limit_regression.py build/kangle  # Digest 会话表 65536 上限（65537 次质询，约 30 秒）
 python3 test/body_budget_regression.py build/kangle         # max_post_size（含 HTTP/2 无长度上传）
 python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流与头部块（含协议其余部分）
 python3 test/connect_admission_regression.py build/kangle   # 连接上限
@@ -110,7 +113,7 @@ python3 test/cache_move_regression.py                       # 死对象清理批
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
 
-`request_budget_regression.py` 的写法是“阈值两侧各测一次”：3 MB 的头部块必须被正常服务（证明拒绝不是因为装置坏了），5 MB 必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。
+`request_budget_regression.py` 的写法是“把边界钉在具体字节上”：一个头部块**恰好** 4194304 字节必须换来 200，**多 1 字节**必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。两侧各失败一次才算证明：把常量降到 1 MiB，4 MiB 那一侧就变空响应；升到 8 MiB，4 MiB+1 那一侧就返回 200。边界正好落在常量上，是因为接收缓冲从 8192 开始翻倍，`8192 × 2⁹ == 4194304`，最后一次扩容恰好停在常量处。
 
 ## 五、相关文档
 

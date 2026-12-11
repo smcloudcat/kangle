@@ -127,7 +127,10 @@ class Instance:
             body = response.read()
             status = response.status
             conn.close()
-        except OSError as error:
+        except Exception as error:
+            # Recorded, not swallowed: a thread that died on a non-OSError (a
+            # malformed status line, say) used to leave `results` without the
+            # key and show up only as a KeyError far from the real cause.
             body = repr(error).encode()
         results[key] = (status, body, time.monotonic() - begin)
 
