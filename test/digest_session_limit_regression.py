@@ -177,7 +177,26 @@ class Server:
             shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+def check_mint_fixture():
+    """Exercise the real mint implementation without sockets or randomness."""
+    server = object.__new__(Server)
+    server.realm = 'fixture'
+    server.duplicates = 0
+    server.seen_nonces = set()
+    values = iter(('a', 'a', 'b', 'a', 'c'))
+    server.request = lambda: (
+        401, {'WWW-Authenticate': 'nonce="%s"' % next(values)}, b'')
+    if server.mint(2) != ['a', 'b']:
+        raise AssertionError('within-batch duplicate counted as a new session')
+    if server.mint(1) != ['c']:
+        raise AssertionError('cross-batch duplicate counted as a new session')
+    if server.duplicates != 2 or server.seen_nonces != {'a', 'b', 'c'}:
+        raise AssertionError('duplicate accounting or persistent nonce set is wrong')
+    print('digest mint fixture: PASS (within-batch and cross-batch collisions)')
+
+
 def checks(binary):
+    check_mint_fixture()
     server = Server(binary)
     try:
         server.wait_ready()

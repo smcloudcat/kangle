@@ -40,12 +40,16 @@ completes):
     longer needs `rw` next to it;
   * connect absent with rw=8 answers in about 8 s, so it really does fall back
     to rw;
+  * legacy `<connect_timeout>` before/after `<timeout>`, including text rw,
+    honours 3 s independently of element order;
+  * explicit connect=0 falls back to rw, while connect=1 is raised to 2 s;
   * a static file on the same server is still served 200 afterwards, so the
     refusals came from the upstream, not from a broken process.
 
 Negative controls: reverting only the `ai_socktype` line takes the first case
 back to ~6 s and the test fails on the upper bound; reverting only the parser
-change takes the third case from 3 s to 15 s (connect ignored, rw forced to 5).
+change (keeping SOCK_STREAM) takes the third case from 3 s to 5 s: connect is
+ignored and the empty rw text is raised to 5.
 """
 import http.client
 import os
@@ -57,7 +61,7 @@ import tempfile
 import time
 from runtime_fixture import copy_server, stop_server
 
-BLACKHOLE = '192.0.2.1'      # TEST-NET-1, never answers a SYN
+BLACKHOLE = '192.0.2.1'      # TEST-NET-1; requires a route that drops SYNs
 BLACKHOLE_PORT = 80
 
 CASES = (
@@ -66,6 +70,11 @@ CASES = (
     ("connect=5, rw=8", "rw='8' connect='5'", 5),
     ("connect=3 only", "connect='3'", 3),
     ("rw=8 only", "rw='8'", 8),
+    ("legacy tag after rw", "<timeout rw='8'/><connect_timeout>3</connect_timeout>", 3),
+    ("legacy tag before rw", "<connect_timeout>3</connect_timeout><timeout rw='8'/>", 3),
+    ("legacy text plus tag", "<timeout>8</timeout><connect_timeout>3</connect_timeout>", 3),
+    ("connect zero", "rw='8' connect='0'", 8),
+    ("connect floor", "rw='8' connect='1'", 2),
 )
 
 SETUP_COST = 1.2            # accepted slack over the configured timeout
@@ -79,7 +88,9 @@ def free_port():
 
 def build_config(port, timeout_attr):
     cfg = "<config><worker_thread>2</worker_thread>"
-    cfg += "<timeout %s/>" % timeout_attr
+    # Cases may supply complete legacy tags to test their ordering as well as
+    # attributes on the modern timeout element.
+    cfg += timeout_attr if timeout_attr.startswith('<') else "<timeout %s/>" % timeout_attr
     cfg += "<listen ip='127.0.0.1' port='%d' type='http'/>" % port
     cfg += "<request action='vhs'><table name='BEGIN'><chain action='continue'>"
     cfg += "<acl module='host' split='|' v='dead.test'/>"
@@ -122,17 +133,18 @@ class Instance:
 
     def get(self, host, path='/index.html', timeout=120):
         begin = time.monotonic()
+        conn = http.client.HTTPConnection('127.0.0.1', self.port,
+                                          timeout=timeout)
         try:
-            conn = http.client.HTTPConnection('127.0.0.1', self.port,
-                                              timeout=timeout)
             conn.request('GET', path, headers={'Host': host})
             response = conn.getresponse()
             body = response.read()
             status = response.status
-            conn.close()
             return time.monotonic() - begin, status, body
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             return time.monotonic() - begin, None, repr(error).encode()
+        finally:
+            conn.close()
 
     def wait_ready(self):
         deadline = time.monotonic() + 15
