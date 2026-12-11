@@ -106,6 +106,8 @@ jobs:
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/hop_header_upgrade_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: disk cache clean restart acceptance
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/disk_clean_restart_integration.py "$GITHUB_WORKSPACE/build/kangle"'
+    - name: connection admission cap regression
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/connect_admission_regression.py "$GITHUB_WORKSPACE/build/kangle"'
     - name: C++ safety regressions
       run: ctest --test-dir build --output-on-failure -R '^(gzip_decompress_regression|protocol_regression|dav_lock_regression)$'
     - name: internal download integrity regressions
