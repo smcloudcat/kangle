@@ -114,7 +114,7 @@ static void write_js_html(KWStream& s, const char* str) {
 }
 bool kgl_connection_iterator(void* arg, KSink* rq) {
 	KConnectionInfoContext* ctx = (KConnectionInfoContext*)arg;
-	if (conf.max_connect_info > 0 && ctx->total_count > (int)conf.max_connect_info) {
+	if (conf.max_connect_info > 0 && ctx->total_count >= (int)conf.max_connect_info) {
 		return false;
 	}
 	KSubVirtualHost* svh = static_cast<KSubVirtualHost*>(rq->data.opaque);
@@ -184,7 +184,7 @@ bool kgl_connection_iterator(void* arg, KSink* rq) {
 
 bool kgl_connection_iterator2(void* arg, KSink* rq) {
 	KConnectionInfoContext* ctx = (KConnectionInfoContext*)arg;
-	if (conf.max_connect_info > 0 && ctx->total_count > (int)conf.max_connect_info) {
+	if (conf.max_connect_info > 0 && ctx->total_count >= (int)conf.max_connect_info) {
 		return false;
 	}
 	KSubVirtualHost* svh = static_cast<KSubVirtualHost*>(rq->data.opaque);

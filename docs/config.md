@@ -91,7 +91,7 @@
 | `cookie_stick_name` | 多上游节点 Cookie 黏着所使用的 Cookie 名。 |
 | `hostname` | 本机主机名覆盖值。 |
 | `http2https_code` | HTTP 跳转 HTTPS 时使用的状态码。 |
-| `max_connect_info` | 管理页连接列表一次显示的行数上限（`0`=不限）。只影响显示，不影响连接接纳；判据是 `>` 而不是 `>=`，实际会多显示一行；带 `?vh=` 时限制的是该 vhost 的行数。 |
+| `max_connect_info` | 管理页连接列表一次显示的行数上限（`0`=不限）。只影响显示，不影响连接接纳；带 `?vh=` 时限制的是该 vhost 的行数。 |
 | `unix_socket` | Unix socket 相关开关，仅 Unix socket 构建可用。 |
 | `path_info` | 是否启用 PATH_INFO 解析，`0`/`1`。 |
 | `min_free_thread` | 空闲线程的**保留上限**：维护循环每 6 秒把“空闲超过 60 秒、且空闲数仍高于该值”的线程回收掉。低于该值不会补线程（线程按需创建）。 |

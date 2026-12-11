@@ -34,7 +34,7 @@
 | 缓存死对象清理批量 | `MAX_CLEAN_DEAD_COUNT` | 1024（**每轮实清 1025 个**） | `KObjectList::move`（GC 线程每 5 秒一次，每个列表一轮） | 一轮最多清理 1025 个已死对象（`dead_obj_count++ > 1024` 的判据），其余的留给下一轮；`dead()` 会把死对象移到表头，所以清理总是从表头开始、遇到第一个存活对象就停。大量对象同时过期时，内存按约 **205 个/秒/列表** 释放，100k 个对象全清要 ~8 分钟 | `cache_move_regression.py`（1100 个死对象 → 一轮清 1025 个） |
 | 磁盘缓存回收 | `<cache disk>`（大小或百分比） | `0`（关闭） | `KCache::flush`（同上，每 5 秒） | 目标是 `total_disk - disk` 字节，但**同时**不小于“把该分区可用空间抬到 5%”所需的量（`get_need_free_disk_size(95)`，上限夹到 98%）。所以即使没到 `disk` 上限，磁盘用到 95% 以上也会被回收；百分比写法表示“最多占用该百分比” | 源码核对 |
 | 单个对象的内存缓存资格 | `<cache max_cache_size>` | `10M` | `KCacheStream`（响应存入内存缓存）、`HttpFiber`（分片缓存入口，需 `cache_part` 且有磁盘缓存） | 大于该值的对象**不进内存缓存**——有磁盘缓存就写磁盘，没有就不缓存。它**不截断响应**：`max_cache_size` 配成 1 字节时 1 MiB 文件仍然逐字节完整 | 源码核对 |
-| 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接：实际会输出 `max_connect_info + 1` 行（判据是 `>` 而不是 `>=`），且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳** | 源码核对 |
+| 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接，且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳**。此前判据是 `>`，会多列一行（`max+1`），第五十五批已改成 `>=` | 源码核对（改动为单行判据，管理页行为） |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
 | 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`（下限 2 秒） | `selector_manager_set_timeout` | 连接建立失败 | 未覆盖 |
 | Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
@@ -72,7 +72,7 @@
 
 **空闲连接回收只清当前线程的那一批。** `kselector_manager_close_idle` 先清当前 selector 的空闲连接；本线程没有可清的就只向其他 selector 投递事件，并且**每 100 ms 最多投一次**，然后返回 0。此时 `kgl_on_new_connection` 已经把这次 accept 判成 `kgl_connection_too_many`——也就是说多线程下达到 `connect.max` 时，**第一个超限连接是被拒的，腾出的位置给下一个**。另外每个 selector 有一次“扫了没清到东西就 100 ms 内不再扫”的门（`KSELECTOR_IDLE_RESCAN_MSEC`），用来跳过还没挂读、不在 RW 列表里的空闲连接。
 
-**`max_connect_info` 只影响管理页的行数，而且会多给一行。** 两个迭代器都在**递增之前**判 `total_count > max_connect_info`，所以实际输出 `max_connect_info + 1` 行；`count` 只在通过 `vh` 过滤之后才递增，所以带 `?vh=` 查看时限制的是该 vhost 的行数。它既不影响连接接纳，也不影响任何请求预算——名字里的 “connect” 容易让人误会成连接数上限。
+**`max_connect_info` 只影响管理页的行数。** 两个迭代器都在**递增之前**判断是否已经够数，`count` 只在通过 `vh` 过滤之后才递增，所以带 `?vh=` 查看时限制的是该 vhost 的行数。它既不影响连接接纳，也不影响任何请求预算——名字里的 “connect” 容易让人误会成连接数上限。原先的判据是 `>`，会多列一行（`max+1`），第五十五批改成 `>=` 后与配置值一致。
 
 **头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
 

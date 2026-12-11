@@ -368,6 +368,10 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/manage_form_csrf_regression.py"
             "$<TARGET_FILE:kangle>" --manage-host)
     set_tests_properties(manage_host_allowlist PROPERTIES TIMEOUT 60 LABELS "integration")
+    add_test(NAME connection_list_limit
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connection_list_limit_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(connection_list_limit PROPERTIES TIMEOUT 90 LABELS "integration")
     add_test(NAME connect_admission
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connect_admission_regression.py"
             "$<TARGET_FILE:kangle>")
