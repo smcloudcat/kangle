@@ -196,9 +196,10 @@ def run_queue(binary, checks):
         assert elapsed_b > RW + 1.5, \
             ('the queued request was refused after %.2fs, i.e. it was cut off at ' \
              'timeout rw=%d - that is not what the code does' % (elapsed_b, RW))
-        assert elapsed_b > elapsed_a - SETTLE - 1.0, \
-            ('the queued request returned at %.2fs while the worker was still busy ' \
-             '(A took %.2fs): it was not waiting for the slot' % (elapsed_b, elapsed_a))
+        assert elapsed_b > 2 * RW - 1.0, \
+            ('the queued request was refused after %.2fs; a real deadline at rw=%d ' \
+             'would have cut it at %ds, and the origin holds the worker for %ds'
+             % (elapsed_b, RW, RW, HOLD))
 
         checks.append('C 503 "Server is busy." after %.2fs' % elapsed_c)
         assert status_c == 503 and b'Server is busy' in body_c, \
