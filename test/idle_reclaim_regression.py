@@ -7,6 +7,13 @@
    instead of refused.
 In both cases some of the idle connections are closed by the server.
 
+3. Four selectors with <connect max='20'>: all 20 slots are live before
+   probing, the limit is logged, an idle connection closes, and a retry is
+   served within 5 seconds. max=0 is the matching negative control.
+
+The four-selector case checks externally visible saturation and recovery,
+not deterministic remote-selector dispatch or concurrent admission races.
+
 Usage: python3 test/idle_reclaim_regression.py /path/to/build/kangle
 """
 import pathlib
@@ -66,7 +73,8 @@ def closed_by_server(conn):
         return True
 
 
-def run_case(executable, name, config, fill, preexec=None):
+def run_case(executable, name, config, fill, preexec=None, exact_fill=False,
+             expect_reclaim=True, limit_log=None, selectors=1):
     with tempfile.TemporaryDirectory(prefix="kangle-idle-reclaim-") as temp:
         base = pathlib.Path(temp)
         for d in ("bin", "etc", "ext", "var", "www"):
@@ -103,24 +111,63 @@ def run_case(executable, name, config, fill, preexec=None):
                         break
                     idle.append(conn)
                 assert len(idle) >= 10, "%s: only %d keep-alive connections" % (name, len(idle))
+                if exact_fill:
+                    assert len(idle) == fill, "%s: did not fill all %d slots" % (name, fill)
+                    # A successful fill alone is not saturation evidence if earlier
+                    # sockets were already reclaimed. Check without consuming data
+                    # or waiting 0.2 seconds per socket (which could mask timeouts).
+                    for c in idle:
+                        c.setblocking(False)
+                        try:
+                            data = c.recv(1, socket.MSG_PEEK)
+                        except BlockingIOError:
+                            data = None
+                        except OSError as exc:
+                            raise AssertionError(name + ": idle closed before probe") from exc
+                        finally:
+                            c.settimeout(0.5)
+                        assert data is None, name + ": idle not waiting before probe"
                 # timeout rw is 30s, so only reclaiming lets this through quickly
-                start = time.time()
+                start = time.monotonic()
                 served = None
-                while served is None and time.time() - start < 5:
+                attempts = 0
+                while served is None and time.monotonic() - start < 5:
+                    attempts += 1
                     try:
                         served = keepalive_client(port, 2)
                     except OSError:
                         served = None
                     if served is None:
                         time.sleep(0.2)
-                elapsed = time.time() - start
+                elapsed = time.monotonic() - start
                 assert served is not None, "%s: new client not served after %.1fs (%d idle)" % (name, elapsed, len(idle))
+                assert elapsed < 5, name + ": recovery exceeded 5 seconds"
                 served.close()
                 reclaimed = sum(1 for c in idle if closed_by_server(c))
-                assert reclaimed > 0, name + ": no idle connection was closed"
+                if expect_reclaim:
+                    assert reclaimed > 0, name + ": no idle connection was closed"
+                else:
+                    assert reclaimed == 0, name + ": unlimited control reclaimed idle connections"
+                    assert attempts == 1, name + ": unlimited control needed a retry"
+                # The actual saturation branch must have run; a 200 alone does
+                # not prove connect.max was reached. Logs can be in var/ as well
+                # as the captured console depending on the build configuration.
+                logs = (base / "console.log").read_bytes()
+                for log in (base / "var").rglob("*"):
+                    if log.is_file():
+                        logs += log.read_bytes()
+                if selectors > 1:
+                    grown = ("worker thread grow to [%d] success." % selectors).encode()
+                    assert grown in logs, name + ": multiple selectors not confirmed"
+                if limit_log:
+                    assert limit_log in logs, name + ": no connect-max saturation log"
+                elif not expect_reclaim:
+                    assert b"connect max [" not in logs, name + ": unlimited control hit a cap"
                 assert process.poll() is None, name + ": server exited"
-                print("PASS: %s: new client served in %.2fs; %d of %d idle connections closed"
-                      % (name, elapsed, reclaimed, len(idle)))
+                print("PASS: %s: %d established%s; served in %.2fs (%d attempts); %d idle closed%s"
+                      % (name, len(idle), " and live before probe" if exact_fill else "",
+                         elapsed, attempts, reclaimed,
+                         "; saturation logged" if limit_log else ""))
             finally:
                 for c in idle:
                     c.close()
@@ -139,7 +186,16 @@ def main():
                    '<timeout rw="30" connect="5"/><request action="allow"/>{}</config>')
     run_case(executable, "out of file descriptors", base_config.format(""), 200,
              lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128)))
-    run_case(executable, "connect max", base_config.format('<connect max="20" max_per_ip="0"/>'), 20)
+    run_case(executable, "connect max", base_config.format('<connect max="20" max_per_ip="0"/>'), 20,
+             exact_fill=True, limit_log=b"connect max [20] reached")
+    multi_config = base_config.replace("<worker_thread>1</worker_thread>",
+                                      "<worker_thread>4</worker_thread>")
+    run_case(executable, "connect max (4 selectors)",
+             multi_config.format('<connect max="20" max_per_ip="0"/>'), 20,
+             exact_fill=True, limit_log=b"connect max [20] reached", selectors=4)
+    run_case(executable, "unlimited control (4 selectors)",
+             multi_config.format('<connect max="0" max_per_ip="0"/>'), 20,
+             exact_fill=True, expect_reclaim=False, selectors=4)
 
 
 if __name__ == "__main__":

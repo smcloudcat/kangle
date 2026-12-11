@@ -376,6 +376,11 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connect_admission_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(connect_admission PROPERTIES TIMEOUT 90 LABELS "integration")
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME idle_reclaim
+            COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/idle_reclaim_regression.py" "$<TARGET_FILE:kangle>")
+        set_tests_properties(idle_reclaim PROPERTIES TIMEOUT 90 LABELS "integration")
+    endif()
     add_test(NAME connect_timeout
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connect_timeout_regression.py"
             "$<TARGET_FILE:kangle>")

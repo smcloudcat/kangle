@@ -13,7 +13,7 @@
 | 单 IP 拒绝 | `<connect per_ip_deny>` | `0`（否） | `kgl_on_new_connection` | 命中 `max_per_ip` 时把该 IP 加入动态黑名单 | 同上 |
 | 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，**新接受**的连接不再复用（`no_keep_alive` → `Connection: close` 并在响应后关闭）；已在服务的连接不受影响 | `io_budget_regression.py` |
-| 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落。**只清当前线程的 selector**：本线程没有空闲连接时，只向其他 selector 投递请求并在 100 ms 内最多投递一次，返回 0 ⇒ 本次 accept 直接 `kgl_connection_too_many`（连接被拒，清理在后台发生）。一次扫描没清到东西后，同一个 selector 在 100 ms 内不再重扫（`KSELECTOR_IDLE_RESCAN_MSEC`，用于跳过“还没挂读”的空闲连接） | `idle_reclaim_regression.py` |
+| 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落。**先清当前线程的 selector，跨 selector 清理异步投递**：本线程没有空闲连接时，只向其他 selector 投递请求并在 100 ms 内最多投递一次，返回 0 ⇒ 本次 accept 直接 `kgl_connection_too_many`（连接被拒，清理在后台发生）。一次扫描没清到东西后，同一个 selector 在 100 ms 内不再重扫（`KSELECTOR_IDLE_RESCAN_MSEC`，用于跳过“还没挂读”的空闲连接） | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE`（**实际生效的是 `khttpd/include/khttp.h.in` 那一份**） | 4 MiB，且**含边界**：正好 4194304 字节仍被服务，多 1 字节即关连接 | 接收缓冲只扩到该值（`KHttpSink::get_read_buffer`）+ 解析时的累计长度判定（`KHttpSink::parse`） | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py`（恰好 4 MiB 与 4 MiB+1 各钉一次） |
 | 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
 | 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager::add_header`（返回 NULL，`KSink::parse_header` 把它当 false） | **解析失败，关闭连接**（不是丢弃该字段） | `header_field_limits_regression.py` |
@@ -72,7 +72,11 @@
 
 **磁盘缓存回收有两个目标，取更狠的那个。** `kill_disk_size = total_disk - disk`，但随后与 `get_need_free_disk_size(95)` 取较大值——后者是“把该分区可用空间抬到 5%”所需的字节数。所以即使 `disk` 还没写满，只要分区用到 95% 以上就会开始回收；反过来，`disk` 设得很小也不会把分区清到 5% 以上空。`disk` 写成百分比时（`disk_cache_is_radio`）目标变成“最多占用该百分比”，同样受 98% 的硬夹取。
 
-**空闲连接回收只清当前线程的那一批。** `kselector_manager_close_idle` 先清当前 selector 的空闲连接；本线程没有可清的就只向其他 selector 投递事件，并且**每 100 ms 最多投一次**，然后返回 0。此时 `kgl_on_new_connection` 已经把这次 accept 判成 `kgl_connection_too_many`——也就是说多线程下达到 `connect.max` 时，**第一个超限连接是被拒的，腾出的位置给下一个**。另外每个 selector 有一次“扫了没清到东西就 100 ms 内不再扫”的门（`KSELECTOR_IDLE_RESCAN_MSEC`），用来跳过还没挂读、不在 RW 列表里的空闲连接。
+**空闲连接回收先清当前线程，跨 selector 清理是异步的。** `kselector_manager_close_idle` 先清当前 selector 的空闲连接；本线程没有可清的就向其他 selector 投递事件，并且**每 100 ms 最多投一次**，然后返回 0。返回 0 时 `kgl_on_new_connection` 把本次 accept 判成 `kgl_connection_too_many`；即使本地回收返回正数，也要重新加锁检查实际连接计数，清理尚未释放名额时仍拒绝。因此不能承诺触发回收的首个连接一定被服务，客户端可能要在名额释放后重试。另外每个 selector 有一次“扫了没清到东西就 100 ms 内不再扫”的门（`KSELECTOR_IDLE_RESCAN_MSEC`），用来跳过还没挂读、不在 RW 列表里的空闲连接。
+
+`idle_reclaim_regression.py` 覆盖单 selector FD 紧张、单 selector `max=20`，以及 **4 selector `max=20` 和 `max=0` 对照**。连接上限场景先完整建立 20 条 keep-alive，并在探测前逐条确认仍存活；要求 `connect max [20] reached` 日志、至少一条旧连接被关闭、5 秒内重试得到完整 200（远小于 `rw=30`），不能仅凭 200 判定饱和。多 selector 场景还核对实际启动了 4 个 selector；无限制对照要求首次就服务、旧连接零关闭且无饱和日志。Linux 实测有上限时 2 次尝试、约 0.20 秒恢复，无上限时 1 次尝试直接服务；把填充数降成 19 的负向变体会因“没有 idle 被关闭”而失败。**范围限制**：黑盒测试不控制连接被分配到哪个 selector，不能证明每次都命中远端事件分支，也不证明并发 accept 下从未瞬时超限；这些分支与计数判定另作源码核对。
+
+`queue_budget_regression.py` 用源站事件确认 A 已占有 worker，再通过屏障同时释放 B/C；不再把客户端线程启动顺序当成服务端入队顺序。`max_queue=2` 必须恰有一个等待超时、一个立即 busy，`max_queue=3` 则两者都等待超时。把容量改为 1 或 3 来运行容量 2 的断言，分别因“两条 busy”或“两条等待”失败。
 
 **`max_connect_info` 只影响管理页的行数。** 两个迭代器都在**递增之前**判断是否已经够数，`count` 只在通过 `vh` 过滤之后才递增，所以带 `?vh=` 查看时限制的是该 vhost 的行数。它既不影响连接接纳，也不影响任何请求预算——名字里的 “connect” 容易让人误会成连接数上限。原先的判据是 `>`，会多列一行（`max+1`），第五十五批改成 `>=` 后与配置值一致。
 

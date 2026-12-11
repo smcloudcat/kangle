@@ -62,6 +62,7 @@ class Server:
         self.conn = None
         self.realm = None
         self.duplicates = 0
+        self.seen_nonces = set()
 
     def wait_ready(self):
         deadline = time.monotonic() + 15
@@ -120,7 +121,7 @@ class Server:
                              % (failure, self.tail()))
 
     def mint(self, count):
-        """Ask for challenges until `count` *distinct* nonces have been seen.
+        """Ask until `count` new nonces distinct across ALL batches are seen.
 
         Returns the nonces in first-seen order, which -- because each distinct
         nonce creates exactly one session -- is also the LRU order.
@@ -133,7 +134,9 @@ class Server:
         glibc's 31-bit rand() produced 0-1 (see docs/authentication.md).
         """
         nonces = []
-        seen = set()
+        seen = self.seen_nonces
+        # Keep this across batches: mint(1) after the initial fill must create
+        # a NEW session, not reuse one of the 65536 existing Windows nonces.
         attempts = 0
         limit = 3 * count + 1000
         while len(nonces) < count:
