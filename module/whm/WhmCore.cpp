@@ -6,6 +6,7 @@
 #include "KVirtualHostManage.h"
 #include "KVirtualHostDatabase.h"
 #include "KHttpManage.h"
+#include "KPasswordHash.h"
 #include "extern.h"
 #include "kserver.h"
 #include "cache.h"
@@ -642,18 +643,28 @@ int WhmCore::call_change_admin_password(const char* call_name, const char* event
 		auth_name = KHttpAuth::buildType(conf.auth_type);
 	}
 	int auth_type = KHttpAuth::parseType(auth_name.c_str());
-	KStringBuf digest_source;
-	if (auth_type == AUTH_DIGEST) {
-		digest_source << user << ":" << PROGRAM_NAME << ":" << password;
-	} else {
-		digest_source << password;
-	}
-	char digest[33];
-	KMD5(digest_source.c_str(), (int)digest_source.size(), digest);
 	KXmlAttribute attributes;
 	attributes.emplace("user"_CS, user);
-	attributes.emplace("password"_CS, digest);
-	attributes.emplace("crypt"_CS, "md5"_CS);
+	if (auth_type == AUTH_DIGEST) {
+		// Digest needs HA1 = md5(user:realm:password); a salted hash cannot
+		// produce it, so this mode keeps the legacy value and says so.
+		KStringBuf digest_source;
+		digest_source << user << ":" << PROGRAM_NAME << ":" << password;
+		char digest[33];
+		KMD5(digest_source.c_str(), (int)digest_source.size(), digest);
+		attributes.emplace("password"_CS, KString(digest));
+		attributes.emplace("crypt"_CS, "md5"_CS);
+		klog(KLOG_WARNING, "[ADMIN_PASSWORD_MD5] digest authentication needs"
+			" md5(user:realm:password); the stored management credential stays MD5\n");
+	} else {
+		std::string hashed;
+		if (!kpassword_hash(password.c_str(), hashed)) {
+			ctx->setStatus("cannot hash the admin password on this host");
+			return WHM_PARAM_ERROR;
+		}
+		attributes.emplace("password"_CS, KString(hashed.c_str()));
+		attributes.emplace("crypt"_CS, "sha256"_CS);
+	}
 	attributes.emplace("auth_type"_CS, KHttpAuth::buildType(auth_type));
 	auto admin_ips = uv->get("admin_ips");
 	if (admin_ips.empty()) {

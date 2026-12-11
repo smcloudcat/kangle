@@ -26,6 +26,7 @@
 #include <vector>
 #include <sys/stat.h>
 #include "KAuthMark.h"
+#include "KPasswordHash.h"
 #include "do_config.h"
 #include "KVirtualHost.h"
 #include "utils.h"
@@ -57,8 +58,19 @@ bool checkSaltMd5(const char *toCheck, const char *password) {
 	return strncasecmp(buf,password,32)==0;
 }
 bool checkPassword(const char *toCheck, const char *password, int cryptType) {
+	// Self-describing stored value: verify it on its own terms before looking
+	// at the declared type. A config that still says crypt=md5 but holds a
+	// migrated value keeps working, and so does the reverse during a rollout.
+	if (kpassword_is_sha256(password)) {
+		return kpassword_verify(toCheck, password);
+	}
 	char buf[65];
 	switch (cryptType) {
+	case CRYPT_TYPE_SHA256:
+		// Declared as salted SHA-256 but stored without the prefix: refuse
+		// instead of guessing which legacy hash it might have been.
+		klog(KLOG_ERR, "crypt=sha256 but the stored value is not in sha256$salt$digest form\n");
+		return false;
 	case CRYPT_TYPE_KMD5:
 		KMD5(toCheck,(int)strlen(toCheck), buf);
 		return strcasecmp(buf, password) == 0;

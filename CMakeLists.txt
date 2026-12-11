@@ -376,6 +376,10 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/access_log_credential_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(access_log_credentials PROPERTIES TIMEOUT 90 LABELS "integration")
+    add_test(NAME password_storage
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/password_storage_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(password_storage PROPERTIES TIMEOUT 120 LABELS "integration")
     set(KANGLE_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/test/ctest_runner.py")
     add_test(NAME test_kangle
         COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"

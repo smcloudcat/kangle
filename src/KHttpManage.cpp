@@ -49,6 +49,7 @@
 #include "KDefer.h"
 #include "KChain.h"
 #include "kmd5.h"
+#include "KPasswordHash.h"
 #include "KWhiteList.h"
 
 using namespace std;
@@ -273,6 +274,71 @@ bool killProcess(KString process, KString user, int pid) {
 }
 /* Normalisation of the Host allowlist lives in KConfig.cpp, so the config file
  * path and the admin page store exactly the same form. */
+/* A management credential must not be usable straight out of config.xml. The
+ * console form posts the value as typed and submits no crypt attribute, and
+ * kconfig::update replaces the whole attribute set, so an unmodified write
+ * would leave the password in clear text with an implicit crypt=plain.
+ * Hash it here, and keep the crypt attribute in step so an operator reading
+ * the file can see what is actually stored.
+ *
+ * Digest authentication is the exception: it needs HA1 = md5(user:realm:pass)
+ * and no salted hash can produce that. That mode keeps the legacy MD5 value
+ * and says so, instead of storing something that could never authenticate. */
+static bool protect_admin_credential(KXmlAttribute& attr, int auth_type) {
+	auto pwd_it = attr.find(KString("password"));
+	if (pwd_it == attr.end() || pwd_it->second.empty()) {
+		return true;
+	}
+	KString user;
+	auto user_it = attr.find(KString("user"));
+	if (user_it != attr.end()) {
+		user = user_it->second;
+	}
+	if (user.empty()) {
+		conf.admin_lock.Lock();
+		user = conf.admin_user;
+		conf.admin_lock.Unlock();
+	}
+	/* Reposting the password that is already stored must stay a no-op. A fresh
+	 * salt would change the credential snapshot, and the CSRF tokens handed to
+	 * open pages are bound to that snapshot, so a console or an automation that
+	 * round-trips the whole admin node would invalidate its own live tokens.
+	 * Keep the stored representation, and re-declare its type so the write does
+	 * not drop the attribute the value depends on. */
+	{
+		conf.admin_lock.Lock();
+		KString stored_value = conf.admin_passwd;
+		int stored_crypt = conf.passwd_crypt;
+		conf.admin_lock.Unlock();
+		if (!stored_value.empty() &&
+			checkPassword(pwd_it->second.c_str(), stored_value.c_str(), stored_crypt)) {
+			pwd_it->second = stored_value;
+			attr.erase(KString("crypt"));
+			attr.emplace("crypt", KString(buildCryptType(stored_crypt)));
+			return true;
+		}
+	}
+	if (auth_type == AUTH_DIGEST) {
+		KStringBuf a1;
+		a1 << user.c_str() << ":" << PROGRAM_NAME << ":" << pwd_it->second.c_str();
+		char ha1[33];
+		KMD5(a1.c_str(), a1.size(), ha1);
+		pwd_it->second = ha1;
+		attr.erase(KString("crypt"));
+		attr.emplace("crypt", KString("md5"));
+		klog(KLOG_WARNING, "[ADMIN_PASSWORD_MD5] digest authentication needs"
+			" md5(user:realm:password); the stored management credential stays MD5\n");
+		return true;
+	}
+	std::string hashed;
+	if (!kpassword_hash(pwd_it->second.c_str(), hashed)) {
+		return false;
+	}
+	pwd_it->second = hashed.c_str();
+	attr.erase(KString("crypt"));
+	attr.emplace("crypt", KString("sha256"));
+	return true;
+}
 bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 	auto admin_passwd = url->attribute["password"];
 	if (admin_passwd.empty()) {
@@ -349,6 +415,18 @@ bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 		return true;
 	}
 	// A password is present: preserve the existing credential update path.
+	int target_auth_type;
+	{
+		auto at_it = url->attribute.find(KString("auth_type"));
+		conf.admin_lock.Lock();
+		target_auth_type = (at_it != url->attribute.end() && !at_it->second.empty()) ?
+			KHttpAuth::parseType(at_it->second.c_str()) : conf.auth_type;
+		conf.admin_lock.Unlock();
+	}
+	if (!protect_admin_credential(url->attribute, target_auth_type)) {
+		errMsg = "refusing to store the administrator password without a salted hash";
+		return false;
+	}
 	auto host_it = url->attribute.find(KString("manage_host"));
 	if (host_it != url->attribute.end()) {
 		std::vector<KString> hosts;

@@ -224,12 +224,14 @@ kangle 支持内存缓存、可选磁盘缓存和大对象分片缓存。
 | 属性 | 说明 |
 | --- | --- |
 | `user` | 管理员用户名。 |
-| `password` | 密码或密码摘要，含义由 `crypt` 决定。 |
-| `crypt` | 密码存储类型：`plain`、`md5`、`smd5`、`sign`，以及启用对应功能时的 `htpasswd`。未知值回退为 `plain`。 |
+| `password` | 密码或密码摘要，含义由 `crypt` 决定。以 `sha256$` 开头的值自带格式（`sha256$<盐>$<摘要>`），无论 `crypt` 写的是什么都按加盐 SHA-256 校验，因此升级过程可以逐台原地迁移。 |
+| `crypt` | 密码存储类型：`plain`、`md5`、`smd5`、`sign`、`sha256`，以及启用对应功能时的 `htpasswd`。未知值回退为 `plain`。控制台与 WHM 改密时写入 `sha256`（`Digest` 认证除外，见下）；`sha256` 但值不在 `sha256$` 形式时一律拒绝，不会退化成猜测。 |
 | `auth_type` | HTTP 认证类型，`Basic` 或 `Digest`。 |
 | `admin_ips` | 允许访问管理端口的精确 IP 列表，以 `|` 分隔；`*` 匹配任意 IP，但仍须密码认证。显式免密配置仅允许 `~127.0.0.1` 和 `~::1` 精确命中；其他 `~IP` 命中时拒绝并记录 `ADMIN_UNSAFE_PASSWORDLESS`。非回环免密旧配置须迁移为普通 IP 加 HTTP 认证。不接受回环前缀、整个 127/8 或 IPv4-mapped IPv6 的免密别名。 |
 
 不要在生产配置中保留示例密码，也不要用 `*` 放开管理来源。
+
+控制台改密表单只提交口令本身、不带 `crypt` 属性，而配置更新是整节点替换，因此改密后的存储形式完全由服务端决定：写入加盐 SHA-256 并把 `crypt` 同步为 `sha256`，浏览器每次改密用新的 16 字节随机盐。`auth_type` 为 `Digest` 时无法这样做——摘要认证要求 `HA1 = md5(user:realm:password)`，任何加盐哈希都算不出来——该模式继续存 MD5 值并记录 `ADMIN_PASSWORD_MD5` 告警，迁移要等认证方案本身变化。首次安装写入的随机口令仍是明文（安装流程要拿原文与初始化标记比对，以便强制轮换），改密后即消失。
 
 管理端口对携带 `Sec-Fetch-Site` 的请求仅接受 `same-origin`（拒绝 `same-site`、`cross-site`、`none` 和未知值）；存在 `Origin` 时优先验证它，否则验证 `Referer`，完整比较 HTTP/HTTPS 协议、主机名和端口，来源头与 Fetch Metadata 冲突时仍按来源头拒绝。若 `Origin` 与 `Referer` 都缺失，则只剩 `Sec-Fetch-Site: same-origin` 或正常的 HTTP 认证作为判断依据，因此无来源头客户端的安全性取决于凭据保护。唯一例外是对首页 `/` 的 GET（仅框架入口），以便外部面板中的“进入管理后台”链接可用，其后的管理页面与动作必须同源。原生管理已列出的写路由及 `/command` 写命令要求 POST，未知命令默认 POST；WHM 按最终目标成员及参数检查 POST；内建页面和控制台已同步迁移。无这些来源头的 CLI/API 客户端仍须正常 HTTP 认证并遵守 POST 要求。显式回环免密仍不免除浏览器同源检查。本轮是纵深防护，不是完整 CSRF 消除：无来源头旧浏览器、DNS rebinding 等风险仍需通过 CSRF token 和可信 Host 限制共同解决。直接从地址栏打开非首页管理动作（`Sec-Fetch-Site: none`）将被拒绝，应先打开首页再操作。
 

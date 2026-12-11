@@ -85,6 +85,7 @@ const int fileRead = 0;
 struct {
  std::string path, admin_user = "admin", admin_passwd;
  std::vector<KString> admin_ips;
+ std::vector<KString> manage_host;
  int auth_type = 1, passwd_crypt = 0;
 } conf;
 struct KHttpRequest {
@@ -460,11 +461,13 @@ def main():
     assert "href='/process_kill" not in process_page
     match = extract(ROOT / 'src/KHttpManage.cpp', 'bool matchManageIP(')
     passwordless_host = extract(ROOT / 'src/KHttpManage.cpp', 'static bool manage_passwordless_host(')
+    # checkManageLogin consults the Host allowlist, so the fragment needs it.
+    host_allowed = extract(ROOT / 'src/KHttpManage.cpp', 'static bool manage_host_allowed(')
     login = extract(ROOT / 'src/KHttpManage.cpp', 'bool checkManageLogin(')
     with tempfile.TemporaryDirectory(prefix='kangle-manage-policy-') as tmp:
         src = Path(tmp) / 'policy.cpp'
         exe = Path(tmp) / 'policy.exe'
-        src.write_text(PRELUDE + policy + '\n' + post_policy + '\n' + command_policy + '\n' + put + '\n' + match + '\n' + passwordless_host + '\n' + login + '\n' + TESTS, encoding='utf-8')
+        src.write_text(PRELUDE + policy + '\n' + post_policy + '\n' + command_policy + '\n' + put + '\n' + match + '\n' + passwordless_host + '\n' + host_allowed + '\n' + login + '\n' + TESTS, encoding='utf-8')
         subprocess.run(['g++', '-std=c++11', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
         native_page_javascript(tmp)

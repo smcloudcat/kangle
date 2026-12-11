@@ -132,15 +132,22 @@ BOOL init_winuser(bool first_run);
 #define CRYPT_TYPE_KMD5		1
 #define CRYPT_TYPE_SALT_MD5 2
 #define CRYPT_TYPE_SIGN     3
+/* Salted SHA-256. The stored value is self-describing ("sha256$salt$digest"),
+ * so it verifies on its own even when the surrounding config still declares
+ * another type; that is what lets an installation migrate in place. */
+#define CRYPT_TYPE_SHA256   4
 #ifdef ENABLE_HTPASSWD_CRYPT
-#define CRYPT_TYPE_HTPASSWD 4
-#define TOTAL_CRYPT_TYPE	5
+#define CRYPT_TYPE_HTPASSWD 5
+#define TOTAL_CRYPT_TYPE	6
 #else
-#define TOTAL_CRYPT_TYPE    4
+#define TOTAL_CRYPT_TYPE    5
 #endif
 inline int parseCryptType(const char *type) {
 	if (strcasecmp(type, "md5") == 0) {
 		return CRYPT_TYPE_KMD5;
+	}
+	if (strcasecmp(type, "sha256") == 0) {
+		return CRYPT_TYPE_SHA256;
 	}
 #ifdef ENABLE_HTPASSWD_CRYPT
 	if (strcasecmp(type,"htpasswd")==0) {
@@ -161,6 +168,8 @@ inline const char *buildCryptType(int type) {
 		return "plain";
 	case CRYPT_TYPE_KMD5:
 		return "md5";
+	case CRYPT_TYPE_SHA256:
+		return "sha256";
 #ifdef ENABLE_HTPASSWD_CRYPT
 	case CRYPT_TYPE_HTPASSWD:
 		return "htpasswd";
