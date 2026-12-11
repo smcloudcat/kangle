@@ -43,6 +43,10 @@ completes):
   * legacy `<connect_timeout>` before/after `<timeout>`, including text rw,
     honours 3 s independently of element order;
   * explicit connect=0 falls back to rw, while connect=1 is raised to 2 s;
+  * when both syntaxes specify connect, legacy 5 beats modern 2 in either
+    document order (startup lookup traversal, not last-written wins);
+  * duplicate timeout bodies read the first body's rw=8; this client-side
+    observation does not claim that the second body's connect is applied;
   * a static file on the same server is still served 200 afterwards, so the
     refusals came from the upstream, not from a broken process.
 
@@ -75,6 +79,8 @@ CASES = (
     ("legacy text plus tag", "<timeout>8</timeout><connect_timeout>3</connect_timeout>", 3),
     ("connect zero", "rw='8' connect='0'", 8),
     ("connect floor", "rw='8' connect='1'", 2),
+    ("legacy precedence A", "<connect_timeout>5</connect_timeout><timeout rw='8' connect='2'/>", 5),
+    ("legacy precedence B", "<timeout rw='8' connect='2'/><connect_timeout>5</connect_timeout>", 5),
 )
 
 SETUP_COST = 1.2            # accepted slack over the configured timeout
@@ -220,7 +226,38 @@ def run_case(binary, label, timeout_attr, expected):
         instance.close()
 
 
+def check_duplicate_timeout_rw(binary):
+    """Pin the observed rw from the first body of duplicate timeout nodes.
+
+    This does NOT prove that the second body's connect attribute is applied;
+    it measures only the client-side read timeout. Avoid duplicate singleton
+    settings in production configuration.
+    """
+    import select
+    instance = Instance(binary, "<timeout rw='8'/><timeout connect='2'/>")
+    try:
+        instance.wait_ready()
+        with socket.create_connection(('127.0.0.1', instance.port), timeout=5) as sock:
+            sock.sendall(b'GET /ok.txt HTTP/1.1\r\nHost: ready.test\r\nX-Pad: ')
+            started = time.monotonic()
+            readable, _, _ = select.select([sock], [], [], 6.5)
+            expect(not readable,
+                   'connect-only update reset rw=8 to the 5-second floor')
+            readable, _, _ = select.select([sock], [], [], 4)
+            expect(bool(readable), 'rw=8 no longer closes an inactive header')
+            try:
+                closed = not sock.recv(1)
+            except OSError:
+                closed = True
+            expect(closed, 'inactive header received unexpected response bytes')
+            print('  independent rw     %.2f s (expected 8)' %
+                  (time.monotonic() - started))
+    finally:
+        instance.close()
+
+
 def main(binary):
+    check_duplicate_timeout_rw(binary)
     for label, timeout_attr, expected in CASES:
         run_case(binary, label, timeout_attr, expected)
     print('connect timeout: %d checks passed' % passed)

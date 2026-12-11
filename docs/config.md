@@ -75,7 +75,9 @@
 - `rw`：客户端读写超时，单位秒，默认 `60`。小于 `5` 会被抬到 `5`。
 - `connect`：上游连接超时，单位秒。省略时内部值为 `0`，selector 会按 `rw` 处理；建议仍显式填写，便于阅读。非 `0` 且小于 `2` 会被抬到 `2`。属性可以单独出现（第五十七批之前必须同时写 `rw` 才生效）。
 
-旧格式 `<timeout>60</timeout>` 和 `<connect_timeout>20</connect_timeout>` 仍可解析，但新配置应使用属性格式。`<timeout>` 不带文本也不带 `rw` 属性时 `rw` 会落到下限 `5` 秒，而不是保留旧值。
+旧格式 `<timeout>60</timeout>` 和 `<connect_timeout>20</connect_timeout>` 仍可解析，但新配置应使用属性格式。
+
+**启动配置不要混用新旧连接超时写法，也不要重复 `<timeout>`。** 启动加载按配置节点索引遍历，并非 XML 行序：同时写 `<timeout rw='8' connect='2'/>` 与 `<connect_timeout>5</connect_timeout>` 时，无论旧标签放前还是放后，当前实现实测都按 **5 秒**拨号。相同 `<timeout>` 的重复 body 则由 `attributes()` / `get_text_cstr()` 读取首个 body；`<timeout rw='8'/><timeout connect='2'/>` 的客户端闲置读超时仍为 **8 秒**，不能因此推断第二个 body 的 connect 已应用。建议只保留一个 `<timeout rw='…' connect='…'/>`。这些是启动加载边界，不代表热更新具有相同优先级。`<timeout>` 不带文本也不带 `rw` 属性时 `rw` 会落到下限 `5` 秒，而不是保留旧值。
 
 ### 其他根级标量
 
