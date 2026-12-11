@@ -82,7 +82,7 @@
 | 元素 | 说明 |
 | --- | --- |
 | `lang` | 管理界面语言。 |
-| `auth_delay` | 认证失败后的延迟时间，单位秒。 |
+| `auth_delay` | 认证失败后的延迟时间，单位秒。只对**带了凭据**且失败的请求生效（首个匿名质询不延迟）；用 `kfiber_msleep` 挂起该请求的 fiber，不占工作线程。详见 `docs/limits.md`。 |
 | `access_log` | 全局访问日志路径；也可使用 `<log access='...'>`，根级元素优先。 |
 | `access_log_handle` | 访问日志轮转后调用的外部处理命令。 |
 | `log_handle_concurrent` | 日志处理器最大并发数。 |
@@ -94,7 +94,7 @@
 | `max_connect_info` | 保留的连接信息数量上限。 |
 | `unix_socket` | Unix socket 相关开关，仅 Unix socket 构建可用。 |
 | `path_info` | 是否启用 PATH_INFO 解析，`0`/`1`。 |
-| `min_free_thread` | 最少空闲线程数。 |
+| `min_free_thread` | 空闲线程的**保留上限**：维护循环每 6 秒把“空闲超过 60 秒、且空闲数仍高于该值”的线程回收掉。低于该值不会补线程（线程按需创建）。 |
 | `upstream_sign` | 写入上游请求的签名字符串。 |
 | `read_hup` | 是否响应 HUP 触发的重载，`0`/`1`。 |
 | `max_post_size` | 长度未知的请求体（未带 `Content-Length` 的 HTTP/2/3 上传）转发给 FastCGI（如 PHP）前会先写入临时文件，此项限制其大小，超过返回 413；`0` 表示不限制，默认 8M，支持大小单位。HTTP/1 的带 `Content-Length` 与 chunked 请求体在构建上游请求时长度已知，直接流式转发，不受此项限制。这是 `<config>` 的根级元素，不是 `<request>` 的属性。 |
@@ -200,10 +200,10 @@ kangle 支持内存缓存、可选磁盘缓存和大对象分片缓存。
 ```
 
 - `fiber@stack_size`：协程栈大小，按 4096 字节对齐。
-- `dns@worker`：DNS 解析工作线程数，默认 `8`。
-- `io@worker`：异步文件 I/O 工作者数，默认 `2`。
-- `io@max`：最大并发文件 I/O 数，`0` 表示不限制。
-- `io@buffer`：单次文件 I/O 缓冲区大小，默认 `256K`，按 1024 字节对齐。这里是字节大小，不是“buffer 数量”。
+- `dns@worker`：**在本构建中不生效**。它只用于初始化 `conf.dnsWorker`，而没有任何代码向该池提交任务；实际解析走 `kaddr.c` 里的 `addr_worker`（4 线程、队列上限 64，编译期常量），队列满时新解析立即失败而不是排队。
+- `io@worker`：**在本构建中不生效**。同 `dns@worker`，池子没有提交点；实际的异步文件 IO 是 `kasync_file_aio_worker`（16 线程、队列无上限，编译期常量）。
+- `io@max`：**在本构建中不生效**（同上）。它的语义是该 worker 池的待处理队列上限，`0` 表示不限，但该池从不接收任务。
+- `io@buffer`：缓冲读每次 read/write 的块大小，默认 `256K`，按 1024 字节对齐；**不是**响应大小上限（1 MiB 文件在 `1024` 下照样完整）。也**没有下限**：配成 `0` 会让 TLS 静态响应中途掉线，别这么写。
 
 ### `run_as`
 

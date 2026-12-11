@@ -28,11 +28,12 @@
 | IO worker 池（`<io worker>` / `<io max>`） | 同名属性 | `2` / `0` | `kasync_worker_init`（`conf.ioWorker`） | **在本构建中无效**：该池只被创建、显示在管理页、退出时释放，**没有任何代码向它提交任务**。真正的文件 IO 走 `kasync_file_aio_worker`：16 个线程、队列无上限，都是编译期常量 | `io_budget_regression.py`（`worker=1 max=1` 下 8 路 1 MiB 并发全部完整）+ 源码核对 |
 | 缓冲读块大小 | `<io buffer>` | 256 KiB（向上对齐到 1024） | `HttpFiber`、`KStaticFetchObject`、`KBigObjectContext` 的缓冲读循环 | **不是上限**：只决定每次 read/write 的块大小，1 MiB 响应在 `buffer=1024` 时照样逐字节完整；走 sendfile 的路径完全不使用它。**也没有下限**：配成 `0` 会让缓冲读读到 0 字节立即中断，TLS 静态响应在响应中掉线（见下） | `io_budget_regression.py` |
 | 空闲线程保留水位 | `<min_free_thread>` | `0` | `kthread_flush`（维护循环每 6 秒调用一次） | 空闲线程数**高于**水位、且已空闲超过 60 秒的线程被回收；低于水位**不会**创建线程（线程按需创建）。与“空闲线程低于此值时补充”正好相反 | 源码核对 |
+| DNS 解析池（`<dns worker>`） | 同名属性 | `8` | `kasync_worker_init`（`conf.dnsWorker`） | **在本构建中无效**：与 `<io worker>` 同源，没有任何提交点。真正的解析走 `kaddr.c` 的 `addr_worker`：**4 线程、队列 64**，编译期常量。队列满时**不排队**——缓存刷新直接放弃（继续用旧地址），新解析立刻以失败回调（`async_addr_worker(cn, -1)`） | 源码核对 |
 | 上游请求队列 | `<per_queue max_worker max_queue>` 等 | `1` / `0` | `KRequestQueue::start` → `kfiber_mutex_try_lock` | `max_queue` 是该队列的**并发总数**（执行中 + 等待中）上限，`0` = 不限；达到上限立即 503 “Server is busy.”；等待超过 `<timeout rw>` 秒（默认 60、下限 5）则 503 “Wait in queue time out.”。`max_worker` 小于 1 会被抬到 1 | 源码核对 |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
 | 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`（下限 2 秒） | `selector_manager_set_timeout` | 连接建立失败 | 未覆盖 |
 | Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
-| 认证失败延迟 | `<auth_delay>` | 5 秒 | `send_auth2` / `KAuthSource::Open` | 该请求的 fiber 与连接被挂起，不占工作线程 | 未覆盖（另有 `rate_budget_regression.py` 限制尝试次数） |
+| 认证失败延迟 | `<auth_delay>` | 5 秒 | `send_auth2`、`KAuthSource::Open`（只对带了凭据的失败尝试生效，条件是 `RQ_HAS_AUTHORIZATION`） | `kfiber_msleep` 挂起该请求的 fiber，**不占工作线程**（`worker_thread=1` 时另一条监听仍在 0.03 秒内应答）；同一请求只命中两个调用点之一（配 2 秒得 2.06 秒，不是 4 秒）。**首个匿名质询不延迟** | `auth_delay_regression.py` |
 
 ## 二、这张表怎么读
 
@@ -47,6 +48,8 @@
 **头部字段数超限后的连接是可复用的（此前关于“HPACK 状态分叉”的记录已推翻）。** 超过 1024 个字段时服务端只 `RST_STREAM(PROTOCOL_ERROR)`、连接保留（见上表）。曾经记录过“此后同一条连接上再发一个同样很大的头部块会被解成错误字段名，静态资源 403”，并据此建议客户端重建连接——**这个结论是错的**。逐字段埋点（`state_process_header` 打印每个解出的 name/value）显示：被拒的那一块之后，同一条连接上下一个 1004 字段的头部块**每一个字段都正确解出**，`file`/`ext` 也正确，`RST_STREAM` 不会污染后续头部解码。当时的 403 来自另一件事：探测用的虚拟主机没有为 `.txt` 声明 mime，`find_content_type()` 返回 `NULL`，`KStaticFetchObject` 就按策略拒绝（`cann't find such content-type`）；而同一套房里的其它 `/ok.txt` 请求都命中了内存缓存，只有那一次冷取回走了 mime 查找，于是被读成了“解码错误”。现在用例显式声明 `txt` 的 mime，并**故意把 1000 字段的阈值断言放回同一条连接**，用来钉住“拒绝一个头部块不影响连接上后续的大头部块”；换成 1100 字段时该断言按预期失败。
 
 **`<io>` 里的三个属性没一个是“IO 并发上限”。** `<io worker>` 与 `<io max>` 被解析进 `conf.ioWorker`，但这个池在本构建里**从不接收任务**——它只被创建、显示在管理页（`io_worker_info` 永远是 `0/0`）、退出时释放；真正的文件异步 IO 走 `kasync_file_aio_worker`（16 线程、队列无上限，编译期常量），缓冲读走 `kasync_buffered_read_worker`（16 线程、队列无上限）。所以调大或调小 `<io worker>` 不会改变任何吞吐或排队行为，实测 `worker=1 max=1` 下 8 路 1 MiB 并发传输全部完整、没有 503。`<io buffer>` 则是**块大小**：它决定缓冲读每次 read/write 多少字节（并向上对齐到 1024），跟请求/响应能有多大无关；走 sendfile 的路径根本不用它。它**没有下限**：配成 `0` 时缓冲读第一次就拿到 0 字节并按 EOF 处理，TLS 静态响应在响应中途掉线——这不会伪装成一个短的 200，但也不会有 5xx，排查时容易误判成网络问题。
+
+**`<dns worker>` 是同一个故事的第二个副本。** `conf.dnsWorker` 也只被创建、显示、释放；真正的解析池在 `kaddr.c` 里，4 线程、队列上限 64，都是编译期常量。更要紧的是队列满时的行为：解析请求走 `kasync_worker_try_start`，失败就**不再排队**，直接以“无地址”回调（DNS 立即失败）；缓存刷新那条路径失败则悄悄跳过本次刷新，继续用旧地址。也就是说超过 64 个并发冷解析会立刻失败，而不是等——这一条比“线程数不可调”更值得运维知道。
 
 **`<min_free_thread>` 是“最多留多少空闲线程”，不是“至少保留多少”。** 维护循环每 6 秒调用一次 `kthread_flush(min_free_thread)`：只要空闲线程数**高于**这个值，就把空闲超过 60 秒的线程结束掉（列表按空闲起始时间排序，遇到第一个还没到 60 秒的就停）。低于这个值时它什么也不做——线程是按需创建的，没有“补线程”的逻辑。把它理解成“最小线程池”会得出完全相反的容量预期。
 
@@ -81,6 +84,7 @@ python3 test/rate_budget_regression.py build/kangle         # 按 IP 的请求�
 python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是空闲超时（约 25 秒）
 python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与字段数（HTTP/1）
 python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
+python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
 ```
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
