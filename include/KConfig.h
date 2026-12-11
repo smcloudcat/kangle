@@ -203,6 +203,10 @@ public:
 	unsigned int max;
 	unsigned int max_per_ip;
 	unsigned int per_ip_deny;
+	/* Per-IP request budget: `req_rate` requests per second with a bucket of
+	 * `req_burst` requests (0 burst means "same as the rate"). Both 0 = off. */
+	unsigned int req_rate = 0;
+	unsigned int req_burst = 0;
 	unsigned min_free_thread;
 	int http2https_code = 0;
 

@@ -6,6 +6,7 @@
 #include "KStaticFetchObject.h"
 #include "KSSLSniContext.h"
 #include "KConfig.h"
+#include "KRequestRate.h"
 #include "KVirtualHostManage.h"
 #include "KHttpTransfer.h"
 #include "KFetchBigObject.h"
@@ -272,6 +273,15 @@ void start_request_fiber(KSink* sink, int header_length) {
 	if (unlikely(rq.is_bad_url())) {
 		KBIT_SET(rq.sink->data.flags, RQ_CONNECTION_CLOSE);
 		send_error2(&rq, STATUS_BAD_REQUEST, "Bad request format.");
+		goto clean;
+	}
+	/* Request-side budget, before any dispatch (including the management
+	 * console). Connection limits count sockets; this counts requests on one
+	 * keep-alive connection. Disabled unless connect.req_rate is set, and a
+	 * refusal keeps the connection: the client can retry after Retry-After. */
+	if (unlikely(!krate_allow_request(rq.getClientIp()))) {
+		rq.response_header("Retry-After", 11, 1);
+		send_error2(&rq, 429, "request rate limit exceeded for this client address");
 		goto clean;
 	}
 	if (unlikely(KBIT_TEST(rq.GetWorkModel(), WORK_MODEL_MANAGE))) {

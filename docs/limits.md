@@ -11,6 +11,7 @@
 | 总连接数 | `<connect max>` | `0`（不限） | `kgl_on_new_connection` | 不接纳，关闭连接 | `connect_admission_regression.py` |
 | 单 IP 连接数 | `<connect max_per_ip>` | `0`（不限） | `kgl_on_new_connection` | 不接纳 | `connect_admission_regression.py` |
 | 单 IP 拒绝 | `<connect per_ip_deny>` | `0`（否） | `kgl_on_new_connection` | 命中 `max_per_ip` 时把该 IP 加入动态黑名单 | 同上 |
+| 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，新连接不再复用（`no_keep_alive`） | 未覆盖 |
 | 空闲连接回收 | 由 `connect.max` 触发，`KGL_IDLE_CLOSE_COUNT` | 见 `src/work.cpp` | `kselector_manager_close_idle` | 关闭空闲连接以腾出名额，计数随后回落 | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
@@ -42,15 +43,17 @@
 
 **`max_post_size` 只管“构建上游请求时长度仍未知”的请求体。** 它在配置根级（`<max_post_size>`），不是 `<request>` 的属性。只有这类体才会先写入临时文件，也才受它约束；实测 HTTP/2 不带 `Content-Length` 的请求体超过上限会得到 413 且不会请求 FastCGI，而 HTTP/1 的 chunked 与带 `Content-Length` 的请求体在构建 FastCGI 请求时长度已知（20 KB、256 KB、1 MB、4 MB 均如此），走的是流式转发，**不受此项限制**。把它当成“上传总上限”会误判。
 
-## 三、明确的缺口
+## 三、曾经的最大缺口，以及为什么默认关闭
 
-**没有按 IP 的请求速率预算。** 代码里不存在令牌桶、QPS 限制或按 IP 的请求计数——`connect.max_per_ip` 只数连接，keep-alive 上一条连接可以承载任意多的请求。因此一个来源在**一条连接**上高频发请求，不会触发任何内建限制；能挡住它的是：
+**按 IP 的请求速率预算原先完全不存在。** `connect.max_per_ip` 只数连接，keep-alive 上一条连接可以承载任意多的请求，所以一个来源在**一条连接**上高频发请求不会触发任何内建限制。这一项已补上（`<connect req_rate>`+`req_burst`，令牌桶，按请求开始时的对端地址计数），但**默认关闭**，理由是它需要部署方自己决定语义：
 
-- 前置反向代理/防火墙的速率限制（推荐，边界更清楚）
-- 上游侧的超时与 `request_queue` 的队列上限（会让请求变慢或 503，但不是速率限制）
-- 防火墙黑名单（`bl_time`/`wl_time`，基于命中而非速率）
+- **窗口与突发**：`req_rate` 是每秒稳态速率，`req_burst` 是允许的瞬时突发。`req_burst` 缺省等于 `req_rate`，即限制为“一秒的量”；要允许成组请求就把它调大。
+- **维度**：按客户端地址，不按 vhost。一个 IP 访问多个站点共享同一个桶——这才符合“限制这个来源”的意图。地址取自请求开始时的对端（`getClientIp()`，此时尚未应用按头部改写来源的标记），因此经过反向代理时限制的是代理地址，需要按真实客户端限速时应在**前置代理**上做。
+- **超限行为**：返回 `429 Too Many Requests` 与 `Retry-After: 1`，**不关闭连接**；桶回填后同一连接继续可用。这比连接维度的“直接不接纳”更适合限速，因为客户端可以退避重试。
+- **内存上界**：最多跟踪 8192 个地址；满员时先清理已回填的空闲项，仍满员则放行新地址且不记录（fail-open）。反过来（fail-closed）会让一次扫段把正常新客户端全部拒掉。
+- **仍然推荐前置限速**：内建预算只能看到对端地址，是“最后一道”；边界更清楚、能按真实客户端与路径限速的仍是前置代理/防火墙。
 
-这一项被审计台账记为 **BASE-01 的未完成部分**：要新增速率预算就得引入新的配置项与语义（窗口、突发、按 IP 还是按 vhost、与 keep-alive 的关系），属于设计决策而不是补一个检查，因此这里只记录缺口，不做“顺手加一个开关”的处理。
+排查时注意区分三者：连接被拒不进访问日志、没有状态码；速率超限是 `429`、有访问日志；上游队列满则是 `503`。
 
 ## 四、验证方式
 
@@ -61,6 +64,7 @@ python3 test/request_budget_regression.py build/kangle      # HTTP/1 头部块
 python3 test/body_budget_regression.py build/kangle         # max_post_size（含 HTTP/2 无长度上传）
 python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流与头部块（含协议其余部分）
 python3 test/connect_admission_regression.py build/kangle   # 连接上限
+python3 test/rate_budget_regression.py build/kangle         # 按 IP 的请求速率（需显式配置）
 ```
 
 `request_budget_regression.py` 的写法是“阈值两侧各测一次”：3 MB 的头部块必须被正常服务（证明拒绝不是因为装置坏了），5 MB 必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。
