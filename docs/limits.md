@@ -12,7 +12,7 @@
 | 单 IP 连接数 | `<connect max_per_ip>` | `0`（不限） | `kgl_on_new_connection` | 不接纳 | `connect_admission_regression.py` |
 | 单 IP 拒绝 | `<connect per_ip_deny>` | `0`（否） | `kgl_on_new_connection` | 命中 `max_per_ip` 时把该 IP 加入动态黑名单 | 同上 |
 | 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
-| 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，新连接不再复用（`no_keep_alive`） | 未覆盖 |
+| 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，**新接受**的连接不再复用（`no_keep_alive` → `Connection: close` 并在响应后关闭）；已在服务的连接不受影响 | `io_budget_regression.py` |
 | 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落 | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
 | 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
@@ -25,10 +25,10 @@
 | 并发流（HTTP/2） | 编译期常量 `KGL_HTTP_V2_DEFAULT_MAX_STREAM` | 128 | `KHttp2::state_header_block` | `RST_STREAM(REFUSED_STREAM)` | `http_protocol_integration.py` |
 | 请求体（构建上游请求时长度未知） | 根级 `<max_post_size>` | 8 MiB | FastCGI 转发前的临时文件（`new_tempfile_input_stream`） | 413 | `body_budget_regression.py` |
 | 请求体（HTTP/1，含 chunked 与带 Content-Length） | 无上限（按流式转发） | — | — | 依赖上游与 `timeout rw` | `body_budget_regression.py`（证明上限不适用于这一路） |
-| IO worker 并发 | `<io max>` / `<io worker>` | `0` / `2` | `kasync_worker_set` | 任务排队等待 worker | — |
-| IO 缓冲 | `<io buffer>` | 256 KiB | 各处 `aio_alloc_buffer` | 单缓冲上限，不是总量 | — |
-| 线程池下限 | `<min_free_thread>` | `0`（未配置） | `kthread_flush` | 空闲线程低于此值时补充 | — |
-| 上游请求队列 | 模块/`request_queue` 的 `max_worker`/`max_queue` | 由调用方给定 | `KRequestQueue::start` | 503 “Server is busy.” / 排队超时 503 | — |
+| IO worker 池（`<io worker>` / `<io max>`） | 同名属性 | `2` / `0` | `kasync_worker_init`（`conf.ioWorker`） | **在本构建中无效**：该池只被创建、显示在管理页、退出时释放，**没有任何代码向它提交任务**。真正的文件 IO 走 `kasync_file_aio_worker`：16 个线程、队列无上限，都是编译期常量 | `io_budget_regression.py`（`worker=1 max=1` 下 8 路 1 MiB 并发全部完整）+ 源码核对 |
+| 缓冲读块大小 | `<io buffer>` | 256 KiB（向上对齐到 1024） | `HttpFiber`、`KStaticFetchObject`、`KBigObjectContext` 的缓冲读循环 | **不是上限**：只决定每次 read/write 的块大小，1 MiB 响应在 `buffer=1024` 时照样逐字节完整；走 sendfile 的路径完全不使用它。**也没有下限**：配成 `0` 会让缓冲读读到 0 字节立即中断，TLS 静态响应在响应中掉线（见下） | `io_budget_regression.py` |
+| 空闲线程保留水位 | `<min_free_thread>` | `0` | `kthread_flush`（维护循环每 6 秒调用一次） | 空闲线程数**高于**水位、且已空闲超过 60 秒的线程被回收；低于水位**不会**创建线程（线程按需创建）。与“空闲线程低于此值时补充”正好相反 | 源码核对 |
+| 上游请求队列 | `<per_queue max_worker max_queue>` 等 | `1` / `0` | `KRequestQueue::start` → `kfiber_mutex_try_lock` | `max_queue` 是该队列的**并发总数**（执行中 + 等待中）上限，`0` = 不限；达到上限立即 503 “Server is busy.”；等待超过 `<timeout rw>` 秒（默认 60、下限 5）则 503 “Wait in queue time out.”。`max_worker` 小于 1 会被抬到 1 | 源码核对 |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
 | 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`（下限 2 秒） | `selector_manager_set_timeout` | 连接建立失败 | 未覆盖 |
 | Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
@@ -45,6 +45,12 @@
 **HTTP/2 的头部上限是“解码后”的，而且不止一层。** 单字段超过 4096 字节会被丢弃（带 HPACK 增量索引时直接关连接），所以字段宽度先被削掉；真正的 1 MiB 列表上限只能靠大量窄字段累加，累加到上限时服务端在块还在到达的过程中就断开，**不发送 GOAWAY**。另外还有 128 个 CONTINUATION 帧的上限，字段足够多时它会先于字节上限触发。
 
 **头部字段数超限后的连接是可复用的（此前关于“HPACK 状态分叉”的记录已推翻）。** 超过 1024 个字段时服务端只 `RST_STREAM(PROTOCOL_ERROR)`、连接保留（见上表）。曾经记录过“此后同一条连接上再发一个同样很大的头部块会被解成错误字段名，静态资源 403”，并据此建议客户端重建连接——**这个结论是错的**。逐字段埋点（`state_process_header` 打印每个解出的 name/value）显示：被拒的那一块之后，同一条连接上下一个 1004 字段的头部块**每一个字段都正确解出**，`file`/`ext` 也正确，`RST_STREAM` 不会污染后续头部解码。当时的 403 来自另一件事：探测用的虚拟主机没有为 `.txt` 声明 mime，`find_content_type()` 返回 `NULL`，`KStaticFetchObject` 就按策略拒绝（`cann't find such content-type`）；而同一套房里的其它 `/ok.txt` 请求都命中了内存缓存，只有那一次冷取回走了 mime 查找，于是被读成了“解码错误”。现在用例显式声明 `txt` 的 mime，并**故意把 1000 字段的阈值断言放回同一条连接**，用来钉住“拒绝一个头部块不影响连接上后续的大头部块”；换成 1100 字段时该断言按预期失败。
+
+**`<io>` 里的三个属性没一个是“IO 并发上限”。** `<io worker>` 与 `<io max>` 被解析进 `conf.ioWorker`，但这个池在本构建里**从不接收任务**——它只被创建、显示在管理页（`io_worker_info` 永远是 `0/0`）、退出时释放；真正的文件异步 IO 走 `kasync_file_aio_worker`（16 线程、队列无上限，编译期常量），缓冲读走 `kasync_buffered_read_worker`（16 线程、队列无上限）。所以调大或调小 `<io worker>` 不会改变任何吞吐或排队行为，实测 `worker=1 max=1` 下 8 路 1 MiB 并发传输全部完整、没有 503。`<io buffer>` 则是**块大小**：它决定缓冲读每次 read/write 多少字节（并向上对齐到 1024），跟请求/响应能有多大无关；走 sendfile 的路径根本不用它。它**没有下限**：配成 `0` 时缓冲读第一次就拿到 0 字节并按 EOF 处理，TLS 静态响应在响应中途掉线——这不会伪装成一个短的 200，但也不会有 5xx，排查时容易误判成网络问题。
+
+**`<min_free_thread>` 是“最多留多少空闲线程”，不是“至少保留多少”。** 维护循环每 6 秒调用一次 `kthread_flush(min_free_thread)`：只要空闲线程数**高于**这个值，就把空闲超过 60 秒的线程结束掉（列表按空闲起始时间排序，遇到第一个还没到 60 秒的就停）。低于这个值时它什么也不做——线程是按需创建的，没有“补线程”的逻辑。把它理解成“最小线程池”会得出完全相反的容量预期。
+
+**`max_keep_alive` 是在 accept 时一次性判定的。** 计数用当时的活动连接总数：已经达到 `max_keep_alive` 时新接受的连接被标记为不可复用，响应带 `Connection: close` 并在响应体写完后关闭；已经服务中的连接不会被追溯标记。因此它不是“最多保留 N 条空闲连接”，也不会主动踢掉空闲连接——那件事由空闲回收（`connect.max` 触发）负责。
 
 **头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
 
@@ -74,7 +80,10 @@ python3 test/connect_admission_regression.py build/kangle   # 连接上限
 python3 test/rate_budget_regression.py build/kangle         # 按 IP 的请求速率（需显式配置）
 python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是空闲超时（约 25 秒）
 python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与字段数（HTTP/1）
+python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
 ```
+
+`io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
 
 `request_budget_regression.py` 的写法是“阈值两侧各测一次”：3 MB 的头部块必须被正常服务（证明拒绝不是因为装置坏了），5 MB 必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。
 

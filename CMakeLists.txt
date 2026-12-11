@@ -413,6 +413,16 @@ if (BUILD_TESTING)
     else()
         message(STATUS "body_budget skipped: needs Python h2>=3.2 and the OpenSSL CLI")
     endif()
+    # The io budget regression only needs a TLS listener and a certificate, so
+    # it stays available where h2 is missing.
+    if (KANGLE_BODY_OPENSSL)
+        add_test(NAME io_budget
+            COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/io_budget_regression.py"
+                "$<TARGET_FILE:kangle>" "${KANGLE_BODY_OPENSSL}")
+        set_tests_properties(io_budget PROPERTIES TIMEOUT 180 LABELS "integration")
+    else()
+        message(STATUS "io_budget skipped: needs the OpenSSL CLI for a test certificate")
+    endif()
     set(KANGLE_TEST_RUNNER "${CMAKE_CURRENT_SOURCE_DIR}/test/ctest_runner.py")
     add_test(NAME test_kangle
         COMMAND "${PYTHON_EXECUTABLE}" "${KANGLE_TEST_RUNNER}"
