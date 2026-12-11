@@ -388,6 +388,10 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/rate_budget_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(rate_budget PROPERTIES TIMEOUT 120 LABELS "integration")
+    add_test(NAME digest_auth
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/digest_auth_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(digest_auth PROPERTIES TIMEOUT 120 LABELS "integration")
     # Only the HTTP/2 half of the body budget needs the h2 client and a TLS
     # listener; the HTTP/1 assertions use nothing beyond the standard library.
     execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c "import h2, h2.config, h2.connection, h2.events; assert tuple(int(n) for n in h2.__version__.split('.')[:2]) >= (3, 2)"

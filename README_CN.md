@@ -196,5 +196,7 @@ cd test
 ## 文档
 
 - [配置说明](docs/config.md)
+- [认证方案与迁移评估](docs/authentication.md)
+- [资源与请求预算](docs/limits.md)
 - [DSO 扩展开发](docs/dso.md)
 - [开源许可证](LICENSE)

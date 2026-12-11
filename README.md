@@ -212,6 +212,7 @@ test ports are not already in use.
 ## Documentation
 
 - [Configuration](docs/config.md)
+- [Authentication schemes](docs/authentication.md)
 - [Resource and request budgets](docs/limits.md)
 - [DSO development](docs/dso.md)
 - [License](LICENSE)

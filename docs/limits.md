@@ -30,6 +30,8 @@
 | 线程池下限 | `<min_free_thread>` | 见控制台 | `kthread_flush` | 空闲线程低于此值时补充 | — |
 | 上游请求队列 | 模块/`request_queue` 的 `max_worker`/`max_queue` | 由调用方给定 | `KRequestQueue::start` | 503 “Server is busy.” / 排队超时 503 | — |
 | 读写/连接超时 | `<timeout rw/connect>` | 60 / 10 秒 | 连接建立与读写 | 关闭连接 | 多处 |
+| Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项 | `KHttpDigestAuth::init` | 淘汰最久未活跃的会话；会话本身 300 秒过期 | `digest_auth_regression.py` |
+| 认证失败延迟 | `<auth_delay>` | 5 秒 | `send_auth2` / `KAuthSource::Open` | 该请求的 fiber 与连接被挂起，不占工作线程 | 未覆盖（另有 `rate_budget_regression.py` 限制尝试次数） |
 
 ## 二、这张表怎么读
 

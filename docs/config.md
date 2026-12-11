@@ -230,12 +230,12 @@ kangle 支持内存缓存、可选磁盘缓存和大对象分片缓存。
 | `user` | 管理员用户名。 |
 | `password` | 密码或密码摘要，含义由 `crypt` 决定。以 `sha256$` 开头的值自带格式（`sha256$<盐>$<摘要>`），无论 `crypt` 写的是什么都按加盐 SHA-256 校验，因此升级过程可以逐台原地迁移。 |
 | `crypt` | 密码存储类型：`plain`、`md5`、`smd5`、`sign`、`sha256`，以及启用对应功能时的 `htpasswd`。未知值回退为 `plain`。控制台与 WHM 改密时写入 `sha256`（`Digest` 认证除外，见下）；`sha256` 但值不在 `sha256$` 形式时一律拒绝，不会退化成猜测。 |
-| `auth_type` | HTTP 认证类型，`Basic` 或 `Digest`。 |
+| `auth_type` | HTTP 认证类型，`Basic` 或 `Digest`。两者的存储强度相反：`Basic` 可以用加盐 SHA-256，`Digest` 必须能算出固定 `HA1`，因此只能存明文或等价可用的 HA1。选择前请读 [认证方案](authentication.md)。 |
 | `admin_ips` | 允许访问管理端口的精确 IP 列表，以 `|` 分隔；`*` 匹配任意 IP，但仍须密码认证。显式免密配置仅允许 `~127.0.0.1` 和 `~::1` 精确命中；其他 `~IP` 命中时拒绝并记录 `ADMIN_UNSAFE_PASSWORDLESS`。非回环免密旧配置须迁移为普通 IP 加 HTTP 认证。不接受回环前缀、整个 127/8 或 IPv4-mapped IPv6 的免密别名。 |
 
 不要在生产配置中保留示例密码，也不要用 `*` 放开管理来源。
 
-控制台改密表单只提交口令本身、不带 `crypt` 属性，而配置更新是整节点替换，因此改密后的存储形式完全由服务端决定：写入加盐 SHA-256 并把 `crypt` 同步为 `sha256`，浏览器每次改密用新的 16 字节随机盐。`auth_type` 为 `Digest` 时无法这样做——摘要认证要求 `HA1 = md5(user:realm:password)`，任何加盐哈希都算不出来——该模式继续存 MD5 值并记录 `ADMIN_PASSWORD_MD5` 告警，迁移要等认证方案本身变化。
+控制台改密表单只提交口令本身、不带 `crypt` 属性，而配置更新是整节点替换，因此改密后的存储形式完全由服务端决定：写入加盐 SHA-256 并把 `crypt` 同步为 `sha256`，浏览器每次改密用新的 16 字节随机盐。`auth_type` 为 `Digest` 时无法这样做——摘要认证要求 `HA1 = md5(user:realm:password)`，任何加盐哈希都算不出来——该模式继续存 MD5 值并记录 `ADMIN_PASSWORD_MD5` 告警。**这类值等价于可用凭据**：拿到 HA1 即可直接构造认证头，无需破解口令，所以 Digest 模式下的配置文件应按“含明文凭据”保护。详见 [认证方案](authentication.md)。
 
 首次安装同样不写明文：模板里的 `__KANGLE_INITIALIZE_ADMIN_PASSWORD__` 被替换为 `sha256$盐$摘要`，生成的随机口令只落在 `etc/config.xml.bootstrap-pending`（0600，Windows 为私有 DACL）。该文件第一行是配置中实际存储的值（轮换提醒据此判断“是否仍是安装时那个口令”），第二行才是口令明文，供安装者在首次登录时读取；口令一经更换该文件立即删除，因此备份或复制 `config.xml` 不会带走任何可用凭据。`auth_type="Digest"` 的模板是例外：摘要握手需要口令原文，该情形继续存明文并在启动时记录 `ADMIN_PASSWORD_DIGEST_PLAINTEXT`，口令仍然放在上述 sidecar 中。
 
