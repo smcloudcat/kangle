@@ -289,8 +289,12 @@ def run(binary):
         cfg = cfg.replace('</config>', "<vh name='http' doc_root='www' inherit='on'><host>http.test</host><map path='/' extend='server:http' confirm_file='0' allow_method='*'/></vh></config>")
         cfg = cfg.replace('</config>', "<vh name='fresh' doc_root='www' inherit='on'><host>fresh.test</host><map path='/' extend='server:fresh' confirm_file='0' allow_method='*'/></vh></config>")
         # A host served locally, so the oversized-header case proves the request
-        # was refused rather than merely failing somewhere upstream.
-        cfg = cfg.replace('</config>', "<vh name='static' doc_root='www' inherit='on'><host>static.test</host></vh></config>")
+        # was refused rather than merely failing somewhere upstream.  The txt
+        # mime type is declared explicitly: without it a cold fetch of ok.txt
+        # answers 403 "cann't find such content-type", which says nothing about
+        # the limits under test.
+        cfg = cfg.replace('</config>', "<vh name='static' doc_root='www' inherit='on'><host>static.test</host></vh>"
+                                      "<vhs><mime_type ext='txt' type='text/plain'/></vhs></config>")
         with open(root+'/www/ok.txt', 'w') as f:
             f.write('ok')
         with open(root+'/etc/config.xml', 'w') as f:
@@ -535,19 +539,19 @@ def run(binary):
         crowded.receive(lambda: again in crowded.headers or again in crowded.reset)
         check(crowded.headers.get(again, {}).get(':status') == '200',
               'the connection still serves a normal request after the reset')
-        # Deliberately a fresh connection: after a block is refused mid-way the
-        # peer keeps its HPACK encoder state, and reusing the connection makes the
-        # next large block decode into wrong header names (H2-01, reproducible,
-        # root cause not yet established). The threshold itself is what this
-        # check is about, so it must not depend on that defect.
-        crowded.sock.close()
-        crowded = H2Client(tlsport, tls=True)
+        # 1000 fields stay under the cap, so the same connection must keep
+        # serving.  It runs on the crowded connection on purpose: the block that
+        # was refused above is still decoded field by field (HPACK state is
+        # connection wide), so this pins that a mid-block reset leaves the
+        # connection usable for the next large block.  The 403 that used to fail
+        # here was the missing txt mime type plus a cold fetch, not a decoding
+        # error: a per-field trace showed all 1004 fields arriving intact.
         tight = crowded.request('/ok.txt', headers=[
             (':method', 'GET'), (':scheme', 'https'), (':authority', 'static.test'),
             (':path', '/ok.txt')] + [('y-pad-%d' % index, 'v') for index in range(1000)])
         crowded.receive(lambda: tight in crowded.headers or tight in crowded.reset)
         check(crowded.headers.get(tight, {}).get(':status') == '200',
-              '1000 fields are still served, so 1024 is the threshold: %r %r'
+              '1000 fields are still served after a refused block, so 1024 is the threshold: %r %r'
               % (crowded.headers.get(tight), crowded.body.get(tight, b'')[150:400]))
         crowded.sock.close()
         for method in [b'GET', b'POST']:

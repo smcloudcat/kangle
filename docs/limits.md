@@ -18,7 +18,7 @@
 | 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
 | 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager::add_header`（返回 NULL，`KSink::parse_header` 把它当 false） | **解析失败，关闭连接**（不是丢弃该字段） | `header_field_limits_regression.py` |
 | 单个头部字段（HTTP/2） | 编译期常量 | 4096 字节（解码后） | `KHttp2::state_field_len` | 字段被丢弃；若该字段还带着 HPACK 增量索引，则关闭连接（`ENHANCE_YOUR_CALM`） | `http_protocol_integration.py`（超宽字段会被丢弃而不计入列表预算） |
-| 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | `KHttpHeaderValidation::field`（HTTP/1 经 `KSink::parse_header`、HTTP/2 经 `state_process_header`、HTTP/3 经 `KHttp3Sink`） | HTTP/1：**关闭连接**；HTTP/2：`RST_STREAM(PROTOCOL_ERROR)`，连接存活；HTTP/3：流被重置（另有 64 KiB 字节上限） | `header_field_limits_regression.py`、`http_protocol_integration.py` |
+| 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | `KHttpHeaderValidation::field`（HTTP/1 经 `KSink::parse_header`、HTTP/2 经 `state_process_header`、HTTP/3 经 `KHttp3Sink`） | HTTP/1：**关闭连接**；HTTP/2：`RST_STREAM(PROTOCOL_ERROR)`，连接存活且不影响后续区块；HTTP/3：流被重置（另有 64 KiB 字节上限） | `header_field_limits_regression.py`、`http_protocol_integration.py`（同连接上 1000 字段仍服务、1100 字段被拒） |
 | 头部块（HTTP/2） | 编译期常量（日志名 `http2_max_header_size`） | 1 MiB（解码后 name+value） | `KHttp2::state_process_header` | 关闭连接，**不发送 GOAWAY**（实测），拒绝发生在块仍在到达时 | `http_protocol_integration.py` |
 | CONTINUATION 帧数（HTTP/2） | `KGL_HTTP_V2_MAX_CONTINUATIONS` | 128 | `KHttp2::handle_continuation` | `ENHANCE_YOUR_CALM`，关闭连接 | 未覆盖（探测中 1010 个 3.6 KB 字段约 140 帧时触发） |
 | 头部块（HTTP/3） | `es_max_header_list_size` | 64 KiB | nghttp3 设置（`KHttp3::init`） | 同 HTTP/2；另有 `KHttp3` 自身的 64 KiB 字节累计上限 | **无法验证：本构建 `ENABLE_HTTP3` 未定义**（需 LSQUIC+BoringSSL），仅源码核对 |
@@ -44,7 +44,7 @@
 
 **HTTP/2 的头部上限是“解码后”的，而且不止一层。** 单字段超过 4096 字节会被丢弃（带 HPACK 增量索引时直接关连接），所以字段宽度先被削掉；真正的 1 MiB 列表上限只能靠大量窄字段累加，累加到上限时服务端在块还在到达的过程中就断开，**不发送 GOAWAY**。另外还有 128 个 CONTINUATION 帧的上限，字段足够多时它会先于字节上限触发。
 
-**头部字段数超限后，同一条 HTTP/2 连接不再是可信状态。** 超过 1024 个字段时服务端只 `RST_STREAM(PROTOCOL_ERROR)`、连接保留（见上表）。但实测发现：此后在同一条连接上再发一个**同样很大**的头部块，会被解成错误的字段名，静态资源返回 `403 cann't find such content-type`；换一条新连接则正常 200。两次复现，根因尚未定位（与 HPACK 动态表状态分叉的表现一致，但未证实）。当前结论只有一条可操作建议：**客户端或前置代理在收到这类 `RST_STREAM` 之后应重建连接**，不要继续复用。
+**头部字段数超限后的连接是可复用的（此前关于“HPACK 状态分叉”的记录已推翻）。** 超过 1024 个字段时服务端只 `RST_STREAM(PROTOCOL_ERROR)`、连接保留（见上表）。曾经记录过“此后同一条连接上再发一个同样很大的头部块会被解成错误字段名，静态资源 403”，并据此建议客户端重建连接——**这个结论是错的**。逐字段埋点（`state_process_header` 打印每个解出的 name/value）显示：被拒的那一块之后，同一条连接上下一个 1004 字段的头部块**每一个字段都正确解出**，`file`/`ext` 也正确，`RST_STREAM` 不会污染后续头部解码。当时的 403 来自另一件事：探测用的虚拟主机没有为 `.txt` 声明 mime，`find_content_type()` 返回 `NULL`，`KStaticFetchObject` 就按策略拒绝（`cann't find such content-type`）；而同一套房里的其它 `/ok.txt` 请求都命中了内存缓存，只有那一次冷取回走了 mime 查找，于是被读成了“解码错误”。现在用例显式声明 `txt` 的 mime，并**故意把 1000 字段的阈值断言放回同一条连接**，用来钉住“拒绝一个头部块不影响连接上后续的大头部块”；换成 1100 字段时该断言按预期失败。
 
 **头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
 
