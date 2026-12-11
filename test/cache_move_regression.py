@@ -46,6 +46,7 @@ code = r'''
 #include <mutex>
 #include <thread>
 #include <iostream>
+#include <vector>
 #if defined(_WIN32) && !defined(_GLIBCXX_HAS_GTHREADS)
 // MinGW's win32-thread build has no std::thread/mutex implementation.
 #ifndef _WIN32_WINNT
@@ -145,7 +146,15 @@ struct KTempHttpObject { KHttpObject *obj; bool is_dead; INT64 decSize; KTempHtt
 struct KObjectList {
     int list_state = 0, cache_model = DROP_DEAD;
     KHttpObject *l_head = nullptr;
-    void remove(KHttpObject *o){assert(o==l_head); l_head=o->lnext; ++removals;}
+    void remove(KHttpObject *o){
+        // The production remove() unlinks any node; the batch is built from the
+        // tail backwards, so entries are not visited in list order.
+        KHttpObject **link = &l_head;
+        while (*link && *link != o) link = &(*link)->lnext;
+        assert(*link == o);
+        *link = o->lnext;
+        ++removals;
+    }
     void add(KHttpObject *o){o->list_state=list_state; o->lnext=l_head; l_head=o;}
     int move(KBufferFile *, int64_t, INT64, bool);
     void swapout(KTempHttpObject *, KBufferFile *, int);
@@ -247,6 +256,28 @@ int main(){
          assert(cache.move_in_progress);}
         assert(!cache.move_in_progress);
     }
+    // A mass expiry is drained in batches, not in one pass: the loop stops
+    // after MAX_CLEAN_DEAD_COUNT dead objects.  The cap is written as
+    // `dead_obj_count++ > MAX_CLEAN_DEAD_COUNT`, so the pass handles 1025 of
+    // them, not 1024 - one per GC interval leaves the rest for later rounds.
+    {
+        const int total = 1100;
+        std::vector<KHttpObject> objs(total);
+        for (int i = 0; i < total; i++) {
+            reset(objs[i]);
+            objs[i].index.flags |= FLAG_DEAD;
+            objs[i].list_state = LIST_IN_MEM;
+            objs[i].lnext = (i + 1 < total) ? &objs[i + 1] : nullptr;
+        }
+        cache.objList[0].l_head = &objs[0];
+        cache.objList[0].cache_model = DROP_DEAD;
+        cache.count = total;
+        assert(cache.objList[0].move(&bf, 0, 0, false) == 1025);
+        assert(removals == 1025 && releases == 1025);
+        int left = 0;
+        for (KHttpObject *o = cache.objList[0].l_head; o; o = o->lnext) left++;
+        assert(left == total - 1025);
+    }
     std::cout << "cache move concurrency/result regression passed\n";
 }
 '''
@@ -254,5 +285,10 @@ with tempfile.TemporaryDirectory(prefix="kangle-cache-move-") as tmp:
     cpp = Path(tmp) / "cache_move.cpp"
     exe = Path(tmp) / ("cache_move.exe" if os.name == "nt" else "cache_move")
     cpp.write_text(code, encoding="utf-8")
-    subprocess.run(["g++", "-std=c++11", "-D_WIN32_WINNT=0x0600", "-Wall", "-Wextra", "-pthread", str(cpp), "-o", str(exe)], check=True)
+    compile_result = subprocess.run(
+        ["g++", "-std=c++11", "-D_WIN32_WINNT=0x0600", "-Wall", "-Wextra", "-pthread",
+         str(cpp), "-o", str(exe)],
+        text=True, capture_output=True)
+    if compile_result.returncode != 0:
+        raise SystemExit('compile failed:\n' + compile_result.stderr)
     subprocess.run([str(exe)], check=True, timeout=20)

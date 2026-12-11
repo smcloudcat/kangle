@@ -13,7 +13,7 @@
 | 单 IP 拒绝 | `<connect per_ip_deny>` | `0`（否） | `kgl_on_new_connection` | 命中 `max_per_ip` 时把该 IP 加入动态黑名单 | 同上 |
 | 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，**新接受**的连接不再复用（`no_keep_alive` → `Connection: close` 并在响应后关闭）；已在服务的连接不受影响 | `io_budget_regression.py` |
-| 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落 | `idle_reclaim_regression.py` |
+| 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落。**只清当前线程的 selector**：本线程没有空闲连接时，只向其他 selector 投递请求并在 100 ms 内最多投递一次，返回 0 ⇒ 本次 accept 直接 `kgl_connection_too_many`（连接被拒，清理在后台发生）。一次扫描没清到东西后，同一个 selector 在 100 ms 内不再重扫（`KSELECTOR_IDLE_RESCAN_MSEC`，用于跳过“还没挂读”的空闲连接） | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE` | 4 MiB | `KHttpSink::parse` | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py` |
 | 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
 | 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager::add_header`（返回 NULL，`KSink::parse_header` 把它当 false） | **解析失败，关闭连接**（不是丢弃该字段） | `header_field_limits_regression.py` |
@@ -31,6 +31,8 @@
 | DNS 解析池（`<dns worker>`） | 同名属性 | `8` | `kasync_worker_init`（`conf.dnsWorker`） | **在本构建中无效**：与 `<io worker>` 同源，没有任何提交点。真正的解析走 `kaddr.c` 的 `addr_worker`：**4 线程、队列 64**，编译期常量。队列满时**不排队**——缓存刷新直接放弃（继续用旧地址），新解析立刻以失败回调（`async_addr_worker(cn, -1)`） | 源码核对 |
 | 上游请求队列 | `<per_queue max_worker max_queue>` / `<mark module="queue">` | `1` / `0` | `KRequestQueue::start` → `kfiber_mutex_try_lock` | `max_queue` 是该队列的**并发总数**（执行中 + 等待中）上限，`0` = 不限；`count >= max_queue` 时**立即** 503 “Server is busy.”，不排队。否则进入队列后**无期限地**等一个 worker 槽位，拿到槽位之后才比较耗时：超过 `<timeout rw>` 秒就丢弃并回 503 “Wait in queue time out.”——**这不是超时中断，而是事后判定**（实测 `rw=5` 下等满 10.7 秒才回 503）。`max_worker` 小于 1 会被抬到 1 | `queue_budget_regression.py` |
 | 内存缓存预算 | `<cache memory>` | `1G` | `KCache::flush`（GC 线程每 5 秒调用一次，见 `garbage_c.cpp`） | **软预算**：按字节从最久未用的对象开始回收，直到总量 ≤ 该值；`refs > 1`（正在被服务的对象）会被跳过，两次 GC 之间可以超出。同一个数字还被当作**条目数上限**使用：`check_count_limit` 用 `memory / 1024` 作为最大条目数，所以把 `memory` 压到 1M 同时意味着最多 1024 个缓存对象 | 源码核对 |
+| 缓存死对象清理批量 | `MAX_CLEAN_DEAD_COUNT` | 1024（**每轮实清 1025 个**） | `KObjectList::move`（GC 线程每 5 秒一次，每个列表一轮） | 一轮最多清理 1025 个已死对象（`dead_obj_count++ > 1024` 的判据），其余的留给下一轮；`dead()` 会把死对象移到表头，所以清理总是从表头开始、遇到第一个存活对象就停。大量对象同时过期时，内存按约 **205 个/秒/列表** 释放，100k 个对象全清要 ~8 分钟 | `cache_move_regression.py`（1100 个死对象 → 一轮清 1025 个） |
+| 磁盘缓存回收 | `<cache disk>`（大小或百分比） | `0`（关闭） | `KCache::flush`（同上，每 5 秒） | 目标是 `total_disk - disk` 字节，但**同时**不小于“把该分区可用空间抬到 5%”所需的量（`get_need_free_disk_size(95)`，上限夹到 98%）。所以即使没到 `disk` 上限，磁盘用到 95% 以上也会被回收；百分比写法表示“最多占用该百分比” | 源码核对 |
 | 单个对象的内存缓存资格 | `<cache max_cache_size>` | `10M` | `KCacheStream`（响应存入内存缓存）、`HttpFiber`（分片缓存入口，需 `cache_part` 且有磁盘缓存） | 大于该值的对象**不进内存缓存**——有磁盘缓存就写磁盘，没有就不缓存。它**不截断响应**：`max_cache_size` 配成 1 字节时 1 MiB 文件仍然逐字节完整 | 源码核对 |
 | 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接：实际会输出 `max_connect_info + 1` 行（判据是 `>` 而不是 `>=`），且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳** | 源码核对 |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
@@ -63,6 +65,12 @@
 **`<cache memory>` 是软预算，而且一个数字管两件事。** 它由 GC 线程每 5 秒用一次 `KCache::flush` 执行：按字节从最久未用的对象开始回收，直到总量不超过该值；`refs > 1`（正在被服务的对象）会被跳过，因此两次 GC 之间可以超出，突发流量下内存峰值会高于配置值。更意外的是同一个数字还被当成**条目数上限**：`check_count_limit` 取 `memory / 1024` 作为最大缓存条目数。把 `memory` 调到 `1M` 想“只缓存 1 MB”时，实际同时把条目数压到了 1024 条——对大量小对象的站点，先撞到的往往是条目数而不是字节数。
 
 **`<cache max_cache_size>` 是内存缓存的入场券，不是响应大小限制。** 大于它的对象不进内存缓存（有磁盘缓存就写磁盘，否则直接不缓存），但响应本身不会因此被截断：配成 1 字节时 1 MiB 文件照样逐字节完整。这也是 `docs/config.md` 里“超过后转入分片缓存”的真实条件——既要 `cache_part=1`，也要有磁盘缓存。
+
+**过期对象的回收是分批的，一批就是 1025 个。** `KObjectList::move` 在“没有超出预算、只是清理死对象”那条路径上有个硬上限：`if (dead_obj_count++ > MAX_CLEAN_DEAD_COUNT) break;`，`MAX_CLEAN_DEAD_COUNT` 是 1024，判据写在自增之后，所以**一轮实际清 1025 个**（`cache_move_regression.py` 用 1100 个死对象钉住了这个数：一轮清 1025、剩下 75 个）。`dead()` 会把死对象挪到表头，清理从表头开始、遇到第一个存活对象即停，所以不用遍历整条链。GC 每 5 秒跑一轮，等于**每个列表约 205 个/秒**：十万个对象同时过期，内存要八分钟才还回去，中间 `memory` 预算是超的——这不是泄漏，是节奏。
+
+**磁盘缓存回收有两个目标，取更狠的那个。** `kill_disk_size = total_disk - disk`，但随后与 `get_need_free_disk_size(95)` 取较大值——后者是“把该分区可用空间抬到 5%”所需的字节数。所以即使 `disk` 还没写满，只要分区用到 95% 以上就会开始回收；反过来，`disk` 设得很小也不会把分区清到 5% 以上空。`disk` 写成百分比时（`disk_cache_is_radio`）目标变成“最多占用该百分比”，同样受 98% 的硬夹取。
+
+**空闲连接回收只清当前线程的那一批。** `kselector_manager_close_idle` 先清当前 selector 的空闲连接；本线程没有可清的就只向其他 selector 投递事件，并且**每 100 ms 最多投一次**，然后返回 0。此时 `kgl_on_new_connection` 已经把这次 accept 判成 `kgl_connection_too_many`——也就是说多线程下达到 `connect.max` 时，**第一个超限连接是被拒的，腾出的位置给下一个**。另外每个 selector 有一次“扫了没清到东西就 100 ms 内不再扫”的门（`KSELECTOR_IDLE_RESCAN_MSEC`），用来跳过还没挂读、不在 RW 列表里的空闲连接。
 
 **`max_connect_info` 只影响管理页的行数，而且会多给一行。** 两个迭代器都在**递增之前**判 `total_count > max_connect_info`，所以实际输出 `max_connect_info + 1` 行；`count` 只在通过 `vh` 过滤之后才递增，所以带 `?vh=` 查看时限制的是该 vhost 的行数。它既不影响连接接纳，也不影响任何请求预算——名字里的 “connect” 容易让人误会成连接数上限。
 
@@ -97,6 +105,7 @@ python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与
 python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
 python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
 python3 test/queue_budget_regression.py build/kangle       # 队列满立即 503，排队“超时”是事后判定（约 35 秒）
+python3 test/cache_move_regression.py                       # 死对象清理批量（一轮 1025 个）与 move 的并发门（需 g++）
 ```
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
