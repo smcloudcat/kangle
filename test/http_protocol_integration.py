@@ -20,6 +20,7 @@ from runtime_fixture import copy_server, stop_server
 import h2.config
 import h2.connection
 import h2.events
+import hpack
 
 
 def port():
@@ -405,6 +406,62 @@ def run(binary):
         form.done(sid)
         check(form.headers.get(sid, {}).get(':status') == '200', 'HTTP/2 other stream survives undeclared trailer rejection')
         form.sock.close()
+        # Request budget: the advertised concurrent-stream cap is enforced, so a
+        # client that ignores SETTINGS cannot make one connection hold an
+        # unbounded number of in-flight requests. hyper-h2 itself refuses to
+        # exceed the peer's setting, so the non-compliant client has to be
+        # simulated at the frame level: raw HEADERS with no END_STREAM keeps
+        # every admitted stream in flight until the read timeout.
+        budget = H2Client(tlsport, tls=True)
+        # The library reports 2**32+1 until the server's SETTINGS is processed.
+        budget.receive(lambda: budget.cn.remote_settings.max_concurrent_streams < 2 ** 32)
+        advertised = budget.cn.remote_settings.max_concurrent_streams
+        check(advertised is not None and 0 < advertised < 2 ** 32,
+              'HTTP/2 frontend advertises a finite concurrent-stream budget: %r' % (advertised,))
+
+        def raw_frame(kind, flags, stream_id, payload):
+            return (len(payload).to_bytes(3, 'big') + bytes([kind, flags]) +
+                    (stream_id & 0x7fffffff).to_bytes(4, 'big') + payload)
+
+        encoder = hpack.Encoder()
+        sent_ids = []
+        next_sid = budget.cn.get_next_available_stream_id()
+        for _ in range(advertised + 2):
+            block = encoder.encode([(':method', 'POST'), (':scheme', 'https'),
+                                    (':authority', 'http.test'), (':path', '/framing'),
+                                    ('content-length', '1')])
+            budget.sock.sendall(raw_frame(0x1, 0x4, next_sid, block))
+            sent_ids.append(next_sid)
+            next_sid += 2
+        refused, torn_down, buffer = [], False, b''
+        deadline = time.time() + 8
+        while time.time() < deadline and not refused:
+            budget.sock.settimeout(max(0.1, deadline - time.time()))
+            try:
+                data = budget.sock.recv(65536)
+            except socket.timeout:
+                break
+            except OSError:
+                torn_down = True
+                break
+            if not data:
+                torn_down = True
+                break
+            buffer += data
+            while len(buffer) >= 9:
+                length = int.from_bytes(buffer[:3], 'big')
+                if len(buffer) < 9 + length:
+                    break
+                if buffer[3] == 0x3:  # RST_STREAM
+                    sid = int.from_bytes(buffer[5:9], 'big') & 0x7fffffff
+                    refused.append((sid, int.from_bytes(buffer[9:13], 'big')))
+                buffer = buffer[9 + length:]
+        check(bool(refused) or torn_down,
+              'streams beyond the advertised budget are refused rather than kept: '
+              'reset=%r teardown=%s' % (refused[:3], torn_down))
+        check(not refused or all(sid in sent_ids for sid, _ in refused),
+              'only streams this client opened are refused')
+        budget.sock.close()
         for method in [b'GET', b'POST']:
             before = http_origin.closed_requests.get(b'/fresh-close', 0)
             result = raw(method+b' /fresh-close HTTP/1.1\r\nHost: fresh.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')

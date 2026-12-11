@@ -212,5 +212,6 @@ test ports are not already in use.
 ## Documentation
 
 - [Configuration](docs/config.md)
+- [Resource and request budgets](docs/limits.md)
 - [DSO development](docs/dso.md)
 - [License](LICENSE)
