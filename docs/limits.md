@@ -36,7 +36,7 @@
 | 单个对象的内存缓存资格 | `<cache max_cache_size>` | `10M` | `KCacheStream`（响应存入内存缓存）、`HttpFiber`（分片缓存入口，需 `cache_part` 且有磁盘缓存） | 大于该值的对象**不进内存缓存**——有磁盘缓存就写磁盘，没有就不缓存。它**不截断响应**：`max_cache_size` 配成 1 字节时 1 MiB 文件仍然逐字节完整 | 源码核对 |
 | 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接，且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳**。此前判据是 `>`，会多列一行（`max+1`），第五十五批已改成 `>=` | 源码核对（改动为单行判据，管理页行为） |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
-| 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`；非 0 且小于 2 抬到 2（`KConfig::set_connect_time_out`） | `selector_manager_set_timeout` 把它设成 `KGL_LIST_CONNECT` 列表的**检查间隔**（`KAsyncFetchObject::InternalProcess` 里上游连接随后又被 `set_time_out(rw)` 覆盖了自身的 `tmo`） | 连接失败回 **504**（`Cann't connect to remote host`）。实测到不可达地址（192.0.2.1，TEST-NET-1）：`connect=2` → **6.0 s**，`connect=3` → **9.0 s**，`connect=1`（被抬到 2）→ 6.0 s，不写 `connect`（沿用 `rw=8`）→ **23.2 s**，`connect=5` 反而给出 10.6 s / 13.8 s 两种结果。前几项正好是配置值的 **3 倍**，`connect=5` 不是，**倍率关系尚未厘清**，所以只能确认“这个开关真的在起作用、默认沿用 `rw`”，不要把它当成精确的 N 秒预算 | 手工实测（未纳入 CTest：数值不稳定） |
+| 上游连接超时 | `<timeout connect>` | `0` = 沿用 `rw`；非 0 且小于 2 抬到 2（`KConfig::set_connect_time_out`） | `selector_manager_set_timeout` 把它设成 `KGL_LIST_CONNECT` 列表的检查间隔（上游连接自身的 `tmo` 随后被 `KAsyncFetchObject::InternalProcess` 里的 `set_time_out(rw)` 覆盖，但 `tmo_left` 为 0，所以只走一轮，不回退） | 连接失败回 **504**（`Cann't connect to remote host`）。一次连接尝试**恰好**耗掉配置的秒数：`connect=2` → 2.01 s，`=3` → 3.01 s，`=5` → 5.01 s，不写 `connect`（沿用 `rw=8`）→ 8.02 s，`rw=20` → 20.04 s（Linux 实测）。**第五十七批之前是 3 倍**（6.0 / 9.0 / 14.0 / 24.0 / 55.7 s）：`getaddrinfo` 的 hints 没有写 `ai_socktype`，glibc 对同一个数字地址返回 STREAM/DGRAM/RAW 三条记录，`KSockPoolHelper::get_upstream` 逐条拨号，而 `ksocket_half_connect` 恒用 `SOCK_STREAM`，等于同一个地址拨三次。Windows 的 `getaddrinfo` 只返回一条，所以同一份代码在 Windows 上是 1 倍、在 Linux 上是 3 倍——**跨平台的实际超时不一致** | `connect_timeout_regression.py`（4 组配置，含“只写 connect”与“只写 rw”） |
 | Digest 会话表 | `MAX_DIGEST_SESSION` | 65536 项，**恰好 65536 条不淘汰**，第 65537 条把最久未活跃的那条挤掉 | `KHttpDigestAuth::init`（插入后 `sessions.size() > MAX_DIGEST_SESSION`） | 每次只淘汰一条，不是整表清空；LRU 顺序在每次成功校验时刷新（`lru.splice`），所以“未被使用”而非“最早创建”的先出局。会话本身 300 秒过期，由 GC 每第 6 拍清理一次 | `digest_session_limit_regression.py`（65537 次质询，两侧各钉一次）、`digest_auth_regression.py` |
 | 认证失败延迟 | `<auth_delay>` | 5 秒 | `send_auth2`、`KAuthSource::Open`（只对带了凭据的失败尝试生效，条件是 `RQ_HAS_AUTHORIZATION`） | `kfiber_msleep` 挂起该请求的 fiber，**不占工作线程**（`worker_thread=1` 时另一条监听仍在 0.03 秒内应答）；同一请求只命中两个调用点之一（配 2 秒得 2.06 秒，不是 4 秒）。**首个匿名质询不延迟** | `auth_delay_regression.py` |
 
@@ -78,6 +78,8 @@
 
 **头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
 
+**`<timeout connect>` 曾经在 Linux 上被乘了三倍，而且有两种写法根本无效。** 三倍的原因不在计时器：`getaddrinfo` 的 hints 只设了 `ai_family`/`ai_flags`，没设 `ai_socktype`，glibc 于是为同一个地址返回 **STREAM、DGRAM、RAW 三条记录**（Windows 的 CRT 只返回一条 `type=0`）。`KSockPoolHelper::get_upstream` 按 `ai_next` 逐条 `kfiber_net_connect`，而 `ksocket_half_connect` 里的 `socket()` 恒用 `SOCK_STREAM`，所以三条记录其实是同一个 TCP 地址拨了三次，每次都要等满超时。修法是三处 hints 都补 `ai_socktype = SOCK_STREAM`（`kfiber.c` 的数字地址快速路径、`kaddr.c` 的解析线程、`ksocket.c` 的 `ksocket_getaddr`）。同一批还修了解析层两个不生效的写法：`<timeout connect='3'/>` 的 `connect` 属性**只在同时写了 `rw` 时才被读取**（单独写会静默退回 `rw`，而空的 `<timeout>` 文本又让 `rw` 落到下限 5 秒，实测 5.01 s 而不是 3 s）；独立的 `<connect_timeout>` 标签只改了配置变量、从没调用 `selector_manager_set_timeout`，等于完全无效。两条都已在 `connect_timeout_regression.py` 里钉住。
+
 **`max_post_size` 只管“构建上游请求时长度仍未知”的请求体。** 它在配置根级（`<max_post_size>`），不是 `<request>` 的属性。只有这类体才会先写入临时文件，也才受它约束；实测 HTTP/2 不带 `Content-Length` 的请求体超过上限会得到 413 且不会请求 FastCGI，而 HTTP/1 的 chunked 与带 `Content-Length` 的请求体在构建 FastCGI 请求时长度已知（20 KB、256 KB、1 MB、4 MB 均如此），走的是流式转发，**不受此项限制**。把它当成“上传总上限”会误判。
 
 ## 三、曾经的最大缺口，以及为什么默认关闭
@@ -108,6 +110,7 @@ python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与
 python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
 python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
 python3 test/queue_budget_regression.py build/kangle       # 队列满立即 503，排队“超时”是事后判定（约 35 秒）
+python3 test/connect_timeout_regression.py build/kangle     # <timeout connect> 恰好一次，不是三次（约 25 秒）
 python3 test/cache_move_regression.py                       # 死对象清理批量（一轮 1025 个）与 move 的并发门（需 g++）
 ```
 

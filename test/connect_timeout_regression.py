@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""`<timeout connect>` moves the deadline, and exactly once.
+
+Run: python3 test/connect_timeout_regression.py /path/to/kangle
+
+docs/limits.md used to record this knob as "no test", and the first attempt to
+write one measured a factor of three that nobody could explain: with
+`connect='2'` a request to a blackholed upstream took 6 s, with `=3` it took
+9 s, and with the attribute absent (rw=8) it took 24 s.  A single connect
+cannot take three timeouts, so something was dialing three times.
+
+It was.  `getaddrinfo()` is called with a zeroed `struct addrinfo` at three
+sites (kfiber.c, kaddr.c, ksocket.c), which glibc answers with *one entry per
+socket type* - SOCK_STREAM, SOCK_DGRAM and SOCK_RAW - for the same numeric
+address.  KSockPoolHelper::get_upstream() walks that chain and calls
+kfiber_net_connect() for each entry, and ksocket_half_connect() hardcodes
+SOCK_STREAM, so all three entries produce the same TCP dial.  Three identical
+dials, three timeouts.  Windows' getaddrinfo() returns a single type=0 entry,
+so the same build without the fix answers in 2 s there and 6 s on Linux - a
+platform-divergent wall clock for the same configuration.
+
+Setting `ai_socktype = SOCK_STREAM` in the hints fixes it.  Measured after the
+fix on Linux (GCC 13.3, glibc): rw=8/connect=2 -> 2.01 s, connect=3 -> 3.01 s,
+connect=5 -> 5.01 s, rw=8 alone -> 8.02 s, rw=20 alone -> 20.04 s.
+
+The `<timeout>` parser had a second defect, visible in the same table: the
+`connect` attribute was read only when `rw` was also present, so
+`<timeout connect='3'/>` silently fell back to rw.  And `rw` with no attribute
+and no text fell back to 0 -> raised to 5, so that config measured 3 x 5 = 15 s
+instead of 3 s.  `<connect_timeout>` as a standalone tag only wrote the config
+variable and never reached the selector, so it changed nothing at all.
+
+What is proven here (each case is a full request through a proxy vhost whose
+upstream address is the TEST-NET-1 blackhole 192.0.2.1, so connect() never
+completes):
+
+  * connect=2 with rw=8 answers 504 in about 2 s - once, not three times;
+  * connect=5 answers in about 5 s, so the value is honoured literally;
+  * `<timeout connect='3'/>` alone answers in about 3 s, so the attribute no
+    longer needs `rw` next to it;
+  * connect absent with rw=8 answers in about 8 s, so it really does fall back
+    to rw;
+  * a static file on the same server is still served 200 afterwards, so the
+    refusals came from the upstream, not from a broken process.
+
+Negative controls: reverting only the `ai_socktype` line takes the first case
+back to ~6 s and the test fails on the upper bound; reverting only the parser
+change takes the third case from 3 s to 15 s (connect ignored, rw forced to 5).
+"""
+import http.client
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from runtime_fixture import copy_server, stop_server
+
+BLACKHOLE = '192.0.2.1'      # TEST-NET-1, never answers a SYN
+BLACKHOLE_PORT = 80
+
+CASES = (
+    # (label, <timeout> attribute text, expected seconds)
+    ("connect=2, rw=8", "rw='8' connect='2'", 2),
+    ("connect=5, rw=8", "rw='8' connect='5'", 5),
+    ("connect=3 only", "connect='3'", 3),
+    ("rw=8 only", "rw='8'", 8),
+)
+
+SETUP_COST = 1.2            # accepted slack over the configured timeout
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def build_config(port, timeout_attr):
+    cfg = "<config><worker_thread>2</worker_thread>"
+    cfg += "<timeout %s/>" % timeout_attr
+    cfg += "<listen ip='127.0.0.1' port='%d' type='http'/>" % port
+    cfg += "<request action='vhs'><table name='BEGIN'><chain action='continue'>"
+    cfg += "<acl module='host' split='|' v='dead.test'/>"
+    cfg += ("<mark host='%s' module='host' port='%d' proxy='1'/>"
+            % (BLACKHOLE, BLACKHOLE_PORT))
+    cfg += "</chain></table></request><response action='allow'/>"
+    cfg += "<cache default='0' memory='0' disk='0'/>"
+    cfg += "<vhs><mime_type ext='*' type='text/plain'/></vhs>"
+    cfg += "<vh name='dead' doc_root='www' inherit='on'><host>dead.test</host></vh>"
+    # never proxied: only used to wait for the request table to be published
+    cfg += "<vh name='ready' doc_root='www2' inherit='on'><host>ready.test</host></vh>"
+    cfg += "</config>"
+    return cfg
+
+
+class Instance:
+    def __init__(self, binary, timeout_attr):
+        self.root = tempfile.mkdtemp(prefix='kangle-ctmo-')
+        for name in ('etc', 'ext', 'bin', 'var', 'tmp', 'log', 'www', 'www2'):
+            os.makedirs(os.path.join(self.root, name))
+        with open(os.path.join(self.root, 'www', 'index.html'), 'w') as f:
+            f.write('ok')
+        with open(os.path.join(self.root, 'www2', 'ok.txt'), 'w') as f:
+            f.write('ready')
+        self.port = free_port()
+        with open(os.path.join(self.root, 'etc', 'config.xml'), 'w') as f:
+            f.write(build_config(self.port, timeout_attr))
+        self.executable = copy_server(binary, os.path.join(self.root, 'bin'))
+        self.log_path = os.path.join(self.root, 'console.log')
+        self.log = open(self.log_path, 'wb')
+        self.proc = subprocess.Popen([self.executable, '-n', '-g'],
+                                     stdout=self.log, stderr=self.log)
+
+    def tail(self):
+        try:
+            with open(self.log_path, 'rb') as f:
+                return f.read()[-1500:].decode('utf-8', 'replace')
+        except OSError:
+            return ''
+
+    def get(self, host, path='/index.html', timeout=120):
+        begin = time.monotonic()
+        try:
+            conn = http.client.HTTPConnection('127.0.0.1', self.port,
+                                              timeout=timeout)
+            conn.request('GET', path, headers={'Host': host})
+            response = conn.getresponse()
+            body = response.read()
+            status = response.status
+            conn.close()
+            return time.monotonic() - begin, status, body
+        except OSError as error:
+            return time.monotonic() - begin, None, repr(error).encode()
+
+    def wait_ready(self):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if self.proc.poll() is not None:
+                raise AssertionError('server exited before readiness: %s'
+                                     % self.tail())
+            elapsed, status, body = self.get('ready.test', '/ok.txt', timeout=1)
+            if status == 200 and body == b'ready':
+                return
+            time.sleep(.05)
+        raise AssertionError('listener did not become ready: %s' % self.tail())
+
+    def close(self):
+        stop_server(self.proc, self.executable)
+        try:
+            self.log.close()
+        except OSError:
+            pass
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def expect(condition, message):
+    global passed
+    if not condition:
+        raise AssertionError(message)
+    passed += 1
+
+
+passed = 0
+
+
+def run_case(binary, label, timeout_attr, expected):
+    instance = Instance(binary, timeout_attr)
+    try:
+        instance.wait_ready()
+        low = expected - max(0.5, expected * 0.1)
+        high = expected + SETUP_COST
+        # The blackhole is on the real network: now and then an intermediate
+        # router answers the SYN with ICMP unreachable after a few seconds and
+        # the connect ends early, which would look like a pass on the upper
+        # bound while telling us nothing.  Only an attempt that really spent the
+        # full timeout counts; the server keeps accepting requests, so a retry
+        # costs one more wait and no new process.
+        for attempt in range(4):
+            elapsed, status, body = instance.get('dead.test')
+            expect(status == 504,
+                   '%s: the blackholed upstream is reported as a gateway'
+                   ' timeout, got %r (%r)' % (label, status, body[:120]))
+            if elapsed >= low:
+                break
+            print('  %-18s %.2f s was cut short by the network, retrying'
+                  % (label, elapsed))
+        else:
+            raise AssertionError(
+                '%s: four attempts all ended before %.1f s, so the environment'
+                ' refuses the blackhole early and the deadline cannot be'
+                ' measured here' % (label, low))
+        expect(elapsed <= high,
+               '%s: one connect attempt costs the configured %d s, not a'
+               ' multiple of it (a factor of three meant getaddrinfo returned'
+               ' STREAM/DGRAM/RAW for the same address); measured %.2f s,'
+               ' wanted at most %.1f s' % (label, expected, elapsed, high))
+        connect_elapsed = elapsed
+        # The very same server still serves static content: the 504 above came
+        # from the connect deadline, not from a process that fell over.
+        elapsed, status, body = instance.get('ready.test', '/ok.txt', timeout=5)
+        expect(status == 200 and body == b'ready',
+               '%s: the server is still healthy after the failed connect,'
+               ' got %r %r' % (label, status, body[:80]))
+        print('  %-18s %6.2f s (expected %d)' % (label, connect_elapsed, expected))
+    finally:
+        instance.close()
+
+
+def main(binary):
+    for label, timeout_attr, expected in CASES:
+        run_case(binary, label, timeout_attr, expected)
+    print('connect timeout: %d checks passed' % passed)
+    return passed
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.stderr.write(__doc__)
+        sys.stderr.write('\nusage: %s /path/to/kangle\n' % sys.argv[0])
+        sys.exit(2)
+    main(sys.argv[1])

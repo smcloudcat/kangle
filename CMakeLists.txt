@@ -376,6 +376,10 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connect_admission_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(connect_admission PROPERTIES TIMEOUT 90 LABELS "integration")
+    add_test(NAME connect_timeout
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connect_timeout_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(connect_timeout PROPERTIES TIMEOUT 150 LABELS "integration")
     add_test(NAME access_log_credentials
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/access_log_credential_regression.py"
             "$<TARGET_FILE:kangle>")

@@ -299,12 +299,17 @@ void on_main_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 		}
 		if (xml->is_tag(_KS("timeout"))) {
 			auto attributes = xml->attributes();
-			auto it = attributes.find("rw");
-			if (it != attributes.end()) {
-				conf.set_time_out(atoi((*it).second.c_str()));
-				conf.set_connect_time_out(atoi(xml->attributes()["connect"].c_str()));
+			auto rw = attributes.find("rw");
+			if (rw != attributes.end()) {
+				conf.set_time_out(atoi(rw->second.c_str()));
 			} else {
 				conf.set_time_out(atoi(xml->get_text_cstr()));
+			}
+			/* `connect` used to be read only when `rw` was present as an
+			 * attribute, so <timeout connect='3'/> silently fell back to rw. */
+			auto connect = attributes.find("connect");
+			if (connect != attributes.end()) {
+				conf.set_connect_time_out(atoi(connect->second.c_str()));
 			}
 			selector_manager_set_timeout(conf.connect_time_out, conf.time_out);
 			http_config.time_out = conf.time_out;
@@ -312,6 +317,9 @@ void on_main_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 		}
 		if (xml->is_tag(_KS("connect_timeout"))) {
 			conf.set_connect_time_out(atoi(xml->get_text_cstr()));
+			/* apply at once: a <connect_timeout> without a following <timeout>
+			 * used to change nothing at all. */
+			selector_manager_set_timeout(conf.connect_time_out, conf.time_out);
 			return;
 		}
 		if (xml->is_tag(_KS("auth_delay"))) {
