@@ -15,7 +15,9 @@
 #include "KFiberLocker.h"
 #include "KXmlException.h"
 #include "KBootstrapCredentials.h"
+#include "KPasswordHash.h"
 #include <errno.h>
+#include <ctype.h>
 #define ASSERT_CONFIG_IS_LOCKED() kassert(kfiber_mutex_get_worker(locker)>0)
 namespace kconfig {
 	bool is_first_config = true;
@@ -238,6 +240,58 @@ namespace kconfig {
 		load_config_file(name.str(), &configFile, ctx->info);
 		return 0;
 	}
+	/* Does this start-up admin tag ask for Digest? Digest authentication needs
+	 * HA1 = md5(user:realm:password), which no salted hash can produce. */
+	static bool tag_declares_digest(const std::string& tag) {
+		const char* name = "auth_type";
+		std::string::size_type at = tag.find(name);
+		// Only an attribute name counts: the match must start a token.
+		while (at != std::string::npos && at > 0 && tag[at - 1] != ' ' && tag[at - 1] != '\t') {
+			at = tag.find(name, at + 1);
+		}
+		if (at == std::string::npos) {
+			return false;
+		}
+		std::string::size_type p = at + strlen(name);
+		while (p < tag.size() && (tag[p] == ' ' || tag[p] == '=')) {
+			++p;
+		}
+		if (p >= tag.size() || (tag[p] != '\'' && tag[p] != '"')) {
+			return false;
+		}
+		char quote = tag[p++];
+		std::string::size_type end = tag.find(quote, p);
+		if (end == std::string::npos) {
+			return false;
+		}
+		const char* value = tag.c_str() + p;
+		const char* wheel = "Digest";
+		size_t len = end - p;
+		if (len != strlen(wheel)) {
+			return false;
+		}
+		for (size_t i = 0; i < len; ++i) {
+			if (tolower((unsigned char)value[i]) != tolower((unsigned char)wheel[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+	/* The stored form a new installation gets. Anything that can verify on its
+	 * own - Basic, or a config whose values were rotated by an older build -
+	 * gets the self-describing salted hash, so config.xml never holds a
+	 * readable administrator password. Digest is the one exception, because the
+	 * handshake needs the password itself; it keeps the plaintext form and says
+	 * so on the start-up that writes it. */
+	static bool encode_initial_credential(const std::string& tag, const std::string& plain,
+		std::string& stored) {
+		if (tag_declares_digest(tag)) {
+			klog(KLOG_WARNING, "[ADMIN_PASSWORD_DIGEST_PLAINTEXT] Digest authentication cannot use a salted hash; the generated administrator password stays readable in the bootstrap sidecar next to config.xml until it is rotated\n");
+			stored = plain;
+			return true;
+		}
+		return kpassword_hash(plain.c_str(), stored);
+	}
 	class KSystemConfigFileDriver : public KDefaultConfigFileDriver
 	{
 	public:
@@ -255,7 +309,8 @@ namespace kconfig {
 			// Materialize new-install credentials before parsing/listening. Explicit
 			// existing passwords are preserved; never load the initialization marker.
 			if (!kbootstrap::prepare((config_dir + CONFIG_FILE).c_str(),
-				(config_dir + CONFIG_DEFAULT_FILE).c_str())) {
+				(config_dir + CONFIG_DEFAULT_FILE).c_str(), kbootstrap::random_bytes,
+				encode_initial_credential)) {
 				klog(KLOG_ERR, "administrator credential initialization failed; check private etc/config.xml permissions and template; refusing startup\n");
 				exit(EXIT_FAILURE);
 			}
@@ -2072,7 +2127,9 @@ namespace kconfig {
 		if (!kbootstrap::read_pending(path, stored)) {
 			return false;
 		}
-		if (stored == password) {
+		// Compare the stored form: a hashed credential is still "the install-time
+		// one" without the sidecar having to keep a second copy of the secret.
+		if (kbootstrap::pending_stored_value(stored) == password) {
 			return true;
 		}
 		// The credential was rotated through another path: drop the stale marker

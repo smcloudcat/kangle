@@ -19,14 +19,18 @@ What is proven here:
   * a config that still holds a legacy md5 value keeps authenticating
   * switching to Digest stores the legacy HA1 value and says why, because a
     salted hash can never satisfy the digest handshake
+  * a real first start from the shipped template reaches the marker path: it
+    writes a salted hash into config.xml, leaves the generated password only in
+    the 0600 sidecar, refuses browser writes until it is rotated, and deletes
+    the sidecar when it is
 
-Not proven: the console UI, Digest handshakes (only the stored form is
-checked), and the installation-time password, which stays clear text until the
-first rotation by design.
+Not proven: the console UI and Digest handshakes (only the stored form is
+checked).
 """
 import base64
 import hashlib
 import http.client
+import os
 import pathlib
 import re
 import secrets
@@ -139,7 +143,7 @@ def request(port, method, path, host, headers=None, body=None):
 class Installation:
     """One isolated installation that can be started and stopped repeatedly."""
 
-    def __init__(self, binary, user, password, crypt, stored=None):
+    def __init__(self, binary, user, password, crypt, stored=None, bootstrap=False):
         self.binary = binary
         self.user = user
         self.password = password
@@ -151,11 +155,30 @@ class Installation:
             reserve.bind(('127.0.0.1', 0))
             self.port = reserve.getsockname()[1]
         self.config = self.root / 'etc' / 'config.xml'
-        value = stored if stored is not None else password
-        self.write_config(value, crypt, 'basic')
+        if bootstrap:
+            self.write_sample()
+        else:
+            value = stored if stored is not None else password
+            self.write_config(value, crypt, 'basic')
         self.executable = copy_server(binary, str(self.root / 'bin'))
         self.proc = None
         self.log = None
+
+    def write_sample(self):
+        """Leave etc/config-default.xml carrying the shipped marker and no
+        config.xml, so the first start is the real installation path. Only the
+        listener and the budgets are replaced; the <admin> tag is copied
+        verbatim from the template, quotes included."""
+        template = (ROOT / 'etc' / 'config-default.xml').read_text(encoding='utf-8')
+        match = re.search(r"<admin [^>]*__KANGLE_INITIALIZE_ADMIN_PASSWORD__[^>]*/>", template)
+        assert match is not None, 'the shipped template lost its credential marker'
+        (self.root / 'etc' / 'config-default.xml').write_text(
+            '<config><worker_thread>2</worker_thread><auth_delay>0</auth_delay>\n'
+            '<listen ip="127.0.0.1" port="%d" type="manage"/>\n' % self.port
+            + match.group(0) + '\n'
+            '<cache default="0" memory="0" disk="0"/>\n'
+            '<request action="allow"/><response action="allow"/>\n'
+            '</config>', encoding='utf-8')
 
     def write_config(self, value, crypt, auth_type):
         self.config.write_text(
@@ -228,11 +251,78 @@ class Installation:
                        payload)[0]
 
 
+def fresh_install_checks(binary):
+    """Exercise the real first start, which is the marker path the server takes
+    on a new installation. Nothing here writes a credential by hand."""
+    checks = 0
+    install = Installation(binary, 'admin', '', 'plain', bootstrap=True)
+    sidecar = pathlib.Path(str(install.config) + '.bootstrap-pending')
+    try:
+        def expect(condition, message):
+            nonlocal checks
+            assert condition, message
+            checks += 1
+
+        expect(not install.config.exists(), 'the fixture starts with no config at all')
+        install.start()
+        expect(install.config.exists(), 'the first start materialises etc/config.xml')
+        text = install.config.read_text(encoding='utf-8')
+        match = re.search(r"password=['\"]([^'\"]*)['\"]", text)
+        expect(match is not None, 'the materialised config carries a credential')
+        stored = match.group(1) if match else ''
+        expect(re.match(r'^sha256\$[0-9a-f]{32}\$[0-9a-f]{64}$', stored) is not None,
+               'the installation credential is a salted sha256 value: %r' % stored)
+        expect(sidecar.is_file(), 'the generated password is left where the installer can read it')
+        reminder = sidecar.read_text(encoding='utf-8')
+        expect(reminder.count('\n') == 1,
+               'the sidecar carries the stored form and the generated password')
+        reminder_stored, plaintext = reminder.split('\n')
+        expect(reminder_stored == stored, 'line 1 is the stored form the reminder compares')
+        expect(re.match(r'^[0-9a-f]{64}$', plaintext) is not None,
+               'line 2 is the generated password: %r' % plaintext)
+        expect(plaintext not in text, 'config.xml holds no readable copy of the password')
+        if os.name != 'nt':
+            expect(sidecar.stat().st_mode & 0o777 == 0o600, 'the sidecar is owner-only')
+
+        # The gate: reads work so the operator can rotate, other browser writes
+        # wait for that rotation.
+        token, status = install.page_token(plaintext)
+        expect(status == 200 and token is not None,
+               'the generated password authenticates: %s' % status)
+        status, _ = request(install.port, 'POST', '/clean_all_cache?_csrf=' + token,
+                            install.authority,
+                            {'Origin': install.origin,
+                             'Authorization': install.credential(plaintext)})
+        expect(status == 403, 'browser writes wait for the rotation: %s' % status)
+
+        replacement = secrets.token_hex(32)
+        expect(install.submit_password(token, replacement, plaintext) in (302, 303),
+               'rotating away from the generated password is accepted')
+        expect(not sidecar.exists(), 'the sidecar is deleted once the password is rotated')
+        saved = install.config.read_text(encoding='utf-8')
+        expect('crypt="sha256"' in saved, 'the rotation declares sha256')
+        expect(replacement not in saved, 'the replacement password is not stored in clear')
+        expect(plaintext not in saved, 'the generated password does not linger in the file')
+
+        # The file, not the sidecar or memory, is the source of truth.
+        install.stop()
+        install.start()
+        _, status = install.page_token(replacement)
+        expect(status == 200, 'the rotated password survives a restart: %s' % status)
+        _, status = install.page_token(plaintext)
+        expect(status == 401, 'the generated password is refused after rotation: %s' % status)
+        expect(not sidecar.exists(), 'a restart does not resurrect the sidecar')
+        return checks
+    finally:
+        install.close()
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     binary = str(pathlib.Path(sys.argv[1]).resolve(strict=True))
     checks = run_unit_checks()
+    checks += fresh_install_checks(binary)
     user = 'storage_probe'
     legacy = secrets.token_hex(32)
     install = Installation(binary, user, legacy, 'plain')

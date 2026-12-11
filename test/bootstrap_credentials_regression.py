@@ -90,6 +90,26 @@ def main():
         config.mkdir()
         run(success=False)
         config.rmdir()
+        # With the server's encoder the config holds only the derived form; the
+        # plaintext lives in the sidecar for the installing account. The sidecar
+        # keeps both, because line 1 is what the rotation reminder compares.
+        sample.write_bytes((ROOT / 'etc/config-default.xml').read_bytes())
+        result = subprocess.run([str(exe), str(config), str(sample), 'ok', 'hashed'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        assert result.returncode == 0, result
+        assert not result.stdout and not result.stderr, 'credential helper leaked output'
+        encoded = config.read_bytes()
+        reminder = pending.read_bytes()
+        assert reminder.count(b'\n') == 1, reminder
+        stored_value, plaintext = reminder.split(b'\n')
+        assert re.match(rb'^sha256\$a{32}\$b{64}$', stored_value), stored_value
+        assert re.match(rb'^[0-9a-f]{64}$', plaintext), plaintext
+        assert b"password='" + stored_value + b"'" in encoded, encoded
+        assert plaintext not in encoded, 'the config file must not hold the plaintext'
+        assert b'__KANGLE_INITIALIZE_ADMIN_PASSWORD__' not in encoded
+        if os.name != 'nt':
+            assert config.stat().st_mode & 0o777 == 0o600
+            assert pending.stat().st_mode & 0o777 == 0o600
         print('bootstrap credentials regression: PASS')
 
 if __name__ == '__main__':

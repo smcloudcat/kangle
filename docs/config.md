@@ -231,7 +231,9 @@ kangle 支持内存缓存、可选磁盘缓存和大对象分片缓存。
 
 不要在生产配置中保留示例密码，也不要用 `*` 放开管理来源。
 
-控制台改密表单只提交口令本身、不带 `crypt` 属性，而配置更新是整节点替换，因此改密后的存储形式完全由服务端决定：写入加盐 SHA-256 并把 `crypt` 同步为 `sha256`，浏览器每次改密用新的 16 字节随机盐。`auth_type` 为 `Digest` 时无法这样做——摘要认证要求 `HA1 = md5(user:realm:password)`，任何加盐哈希都算不出来——该模式继续存 MD5 值并记录 `ADMIN_PASSWORD_MD5` 告警，迁移要等认证方案本身变化。首次安装写入的随机口令仍是明文（安装流程要拿原文与初始化标记比对，以便强制轮换），改密后即消失。
+控制台改密表单只提交口令本身、不带 `crypt` 属性，而配置更新是整节点替换，因此改密后的存储形式完全由服务端决定：写入加盐 SHA-256 并把 `crypt` 同步为 `sha256`，浏览器每次改密用新的 16 字节随机盐。`auth_type` 为 `Digest` 时无法这样做——摘要认证要求 `HA1 = md5(user:realm:password)`，任何加盐哈希都算不出来——该模式继续存 MD5 值并记录 `ADMIN_PASSWORD_MD5` 告警，迁移要等认证方案本身变化。
+
+首次安装同样不写明文：模板里的 `__KANGLE_INITIALIZE_ADMIN_PASSWORD__` 被替换为 `sha256$盐$摘要`，生成的随机口令只落在 `etc/config.xml.bootstrap-pending`（0600，Windows 为私有 DACL）。该文件第一行是配置中实际存储的值（轮换提醒据此判断“是否仍是安装时那个口令”），第二行才是口令明文，供安装者在首次登录时读取；口令一经更换该文件立即删除，因此备份或复制 `config.xml` 不会带走任何可用凭据。`auth_type="Digest"` 的模板是例外：摘要握手需要口令原文，该情形继续存明文并在启动时记录 `ADMIN_PASSWORD_DIGEST_PLAINTEXT`，口令仍然放在上述 sidecar 中。
 
 管理端口对携带 `Sec-Fetch-Site` 的请求仅接受 `same-origin`（拒绝 `same-site`、`cross-site`、`none` 和未知值）；存在 `Origin` 时优先验证它，否则验证 `Referer`，完整比较 HTTP/HTTPS 协议、主机名和端口，来源头与 Fetch Metadata 冲突时仍按来源头拒绝。若 `Origin` 与 `Referer` 都缺失，则只剩 `Sec-Fetch-Site: same-origin` 或正常的 HTTP 认证作为判断依据，因此无来源头客户端的安全性取决于凭据保护。唯一例外是对首页 `/` 的 GET（仅框架入口），以便外部面板中的“进入管理后台”链接可用，其后的管理页面与动作必须同源。原生管理已列出的写路由及 `/command` 写命令要求 POST，未知命令默认 POST；WHM 按最终目标成员及参数检查 POST；内建页面和控制台已同步迁移。无这些来源头的 CLI/API 客户端仍须正常 HTTP 认证并遵守 POST 要求。显式回环免密仍不免除浏览器同源检查。本轮是纵深防护，不是完整 CSRF 消除：无来源头旧浏览器、DNS rebinding 等风险仍需通过 CSRF token 和可信 Host 限制共同解决。直接从地址栏打开非首页管理动作（`Sec-Fetch-Site: none`）将被拒绝，应先打开首页再操作。
 

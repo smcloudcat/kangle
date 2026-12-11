@@ -96,36 +96,57 @@ inline bool read_file(const std::string& path, std::string& text) {
     bool ok = !ferror(fp);
     return fclose(fp) == 0 && ok;
 }
-// The first-install password is random but it stays in a readable config file
-// until an administrator replaces it. Record it next to that config so the
-// server can force a browser session to rotate it before any other write. The
-// file is exclusive 0600/private-DACL and holds the same secret the config file
-// already contains; it adds no new exposure and is best-effort (a failure only
-// loses the reminder, never the credential).
+// The first-install password stays readable to the installing account: it is
+// the only way in and nothing in the product redisplay it. Keep it in a sidecar
+// next to the config, exclusive 0600/private-DACL, deleted the moment an
+// administrator rotates the credential - so a backed-up or copied config.xml
+// never carries it. The first line is the value as stored in the config, which
+// is what the rotation reminder compares; the plaintext follows on a second
+// line only when the stored form is not the plaintext itself.
 inline std::string pending_path(const std::string& config) {
     return config + ".bootstrap-pending";
 }
-inline bool write_pending(const std::string& config, const std::string& secret) {
+inline std::string pending_stored_value(const std::string& text) {
+    std::string::size_type end = text.find('\n');
+    return end == std::string::npos ? text : text.substr(0, end);
+}
+inline bool write_pending(const std::string& config, const std::string& stored,
+                          const std::string& secret) {
     std::string path = pending_path(config);
     std::remove(path.c_str());
-    return private_create(path, secret);
+    std::string content = stored;
+    if (secret != stored) {
+        content += "\n";
+        content += secret;
+    }
+    return private_create(path, content);
 }
 inline bool read_pending(const std::string& config, std::string& secret) {
     return read_file(pending_path(config), secret);
 }
+// Compares the stored form, never the plaintext, so a config holding a hashed
+// credential still reports "not rotated yet" without holding the secret.
 inline bool is_pending(const std::string& config, const std::string& password) {
     if (password.empty()) return false;
     std::string stored;
     if (!read_file(pending_path(config), stored)) return false;
-    return stored == password;
+    return pending_stored_value(stored) == password;
 }
 inline void clear_pending(const std::string& config) {
     std::remove(pending_path(config).c_str());
 }
 // Returns false without installing any known fallback password on all errors.
 // Existing explicit credentials (including old weak choices) are never reset.
+//
+// `encode` decides the form written to the config: it receives the enclosing
+// <admin .../> tag so it can honour attributes such as auth_type, and returns
+// the value to store. Without it the plaintext is stored, which is what the
+// dependency-free host harnesses exercise; the server always supplies one so a
+// new installation starts out with no readable credential in config.xml.
 inline bool prepare(const std::string& config, const std::string& sample,
-                    bool (*rng)(unsigned char*, size_t) = random_bytes) {
+                    bool (*rng)(unsigned char*, size_t) = random_bytes,
+                    bool (*encode)(const std::string& tag, const std::string& plain,
+                                   std::string& stored) = NULL) {
     std::string text;
 #ifdef _WIN32
     DWORD attrs = GetFileAttributesA(config.c_str());
@@ -156,7 +177,18 @@ inline bool prepare(const std::string& config, const std::string& sample,
     if (attr_pos == std::string::npos || attr_pos + 10 != pos) return false;
     std::string secret;
     if (!password(secret, rng)) return false;
-    text.replace(pos, sizeof(marker) - 1, secret);
+    std::string stored = secret;
+    if (encode != NULL) {
+        // The marker sits inside an attribute of the <admin> tag, so the tag
+        // bounds are the last '<' before it and the next '>'.
+        std::string::size_type begin = attr_pos;
+        while (begin > 0 && text[begin] != '<') --begin;
+        std::string::size_type end = text.find('>', attr_pos);
+        if (end == std::string::npos) return false;
+        std::string tag = text.substr(begin, end - begin + 1);
+        if (!encode(tag, secret, stored) || stored.empty()) return false;
+    }
+    text.replace(pos, sizeof(marker) - 1, stored);
     if (!exists) {
         std::string nonce;
         if (!password(nonce, rng)) return false;
@@ -171,7 +203,7 @@ inline bool prepare(const std::string& config, const std::string& sample,
         bool published = link(tmp.c_str(), config.c_str()) == 0;
         unlink(tmp.c_str());
 #endif
-        if (published) write_pending(config, secret);
+        if (published) write_pending(config, stored, secret);
         return published;
     }
     // Serialize cooperating initializers; never let a later initializer replace
@@ -180,7 +212,7 @@ inline bool prepare(const std::string& config, const std::string& sample,
     if (!private_create(lock, "")) return false;
     std::string current;
     bool unchanged = read_file(config, current) &&
-        current.find(marker) == pos && current.size() == text.size() - secret.size() + sizeof(marker) - 1;
+        current.find(marker) == pos && current.size() == text.size() - stored.size() + sizeof(marker) - 1;
 #ifdef _WIN32
     DWORD latest = GetFileAttributesA(config.c_str());
     unchanged = unchanged && latest != INVALID_FILE_ATTRIBUTES &&
@@ -191,7 +223,7 @@ inline bool prepare(const std::string& config, const std::string& sample,
         latest.st_dev == st.st_dev && latest.st_ino == st.st_ino && S_ISREG(latest.st_mode);
 #endif
     std::string original = text;
-    original.replace(pos, secret.size(), marker);
+    original.replace(pos, stored.size(), marker);
     unchanged = unchanged && current == original;
     std::string nonce;
     if (!unchanged || !password(nonce, rng)) { std::remove(lock.c_str()); return false; }
@@ -205,7 +237,7 @@ inline bool prepare(const std::string& config, const std::string& sample,
     if (!ok) unlink(tmp.c_str());
 #endif
     std::remove(lock.c_str());
-    if (ok) write_pending(config, secret);
+    if (ok) write_pending(config, stored, secret);
     return ok;
 }
 }

@@ -3,8 +3,11 @@
 	<listen ip='127.0.0.1' port='3311' type='manage' />
 	<timeout rw='60' connect='10'/>
 	<run_as user='' group=''/>
-	<!-- First startup replaces this marker with an OS-random password in private
-	     etc/config.xml. Read that file as the installing account to retrieve it. -->
+	<!-- First startup replaces this marker with a salted hash in private
+	     etc/config.xml and leaves the generated password, readable only to the
+	     installing account, in etc/config.xml.bootstrap-pending (0600). Read that
+	     sidecar to retrieve it; it is deleted as soon as the password is rotated
+	     and the console never displays it again. -->
 	<admin user='admin' password='__KANGLE_INITIALIZE_ADMIN_PASSWORD__' admin_ips='127.0.0.1|::1'/>
 	<compress only_cache='0' min_length='256' gzip_level='5' br_level='5' zstd_level='5'/>
 	<cache default='1' max_cache_size='1M' memory='10M' refresh_time='10'
