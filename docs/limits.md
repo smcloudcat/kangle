@@ -120,7 +120,12 @@ python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟
 python3 test/queue_budget_regression.py build/kangle       # 队列满立即 503，排队“超时”是事后判定（约 35 秒）
 python3 test/connect_timeout_regression.py build/kangle     # 9 组现代/旧格式、标签顺序、零值回退与下限（约 45–60 秒）
 python3 test/cache_move_regression.py                       # 死对象清理批量（一轮 1025 个）与 move 的并发门（需 g++）
+ctest -R '^socket_clock_regression$' --output-on-failure    # 连接/读写超时不随墙钟跳变（Linux，子进程注入，约 20 秒）
 ```
+
+`socket_clock_regression` 不修改主机时间：脚本现场用当前工作树编译 `kasync/src/kselector.c`，仅对测试子进程 `LD_PRELOAD` 注入 `gettimeofday` 偏移，用独立单调时钟计时。无跳变、前跳 30 秒、后跳 30 秒各跑读写超时、`tmo_left` 重置、读超时回调、READY 重挂四组。旧实现（`97e6a54`）在前跳场景会约 100 ms 就关闭，是该测试的敏感性对照；`--selector-source` 只用于复现这份历史对照，验收与 CI 均不传。
+
+连接与读写的超时截止时间改用了单调时钟（POSIX `CLOCK_MONOTONIC`、Windows 性能计数器、Darwin `mach_absolute_time`），因此 NTP 校时或虚拟机时间前跳不会让连接提前超时，后跳也不需要再“补回”活动时间。**其余依赖墙钟的部分没有一起改**：HTTP `Date`／日志、`<timeout>` 之外的 block timer（定时回调按墙钟排序并随后跳校正）、HTTP/2 的流活动时间、`ksync.h` 条件变量截止时间，以及空闲连接回收的节流判断仍用墙钟；单独一次大幅前跳仍可能影响这些路径。另需注意 `active_msec` 的语义已从墙钟毫秒变为单调毫秒，直接包含内部头文件并自行入队的旧二进制扩展必须随宿主重编译；正式 KSAPI 插件使用不透明句柄，通常不触及该字段，但本轮没有专门做旧插件二进制回归。
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
 

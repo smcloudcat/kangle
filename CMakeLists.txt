@@ -377,6 +377,26 @@ if (BUILD_TESTING)
             "$<TARGET_FILE:kangle>")
     set_tests_properties(connect_admission PROPERTIES TIMEOUT 90 LABELS "integration")
     if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Compile only the current selector sources in a controller-owned temp
+        # directory; no full server build, copied headers, or privileged clock
+        # set.  Include paths and platform libraries come from this configure:
+        # the fixture links librt/librt-equivalents exactly as kasync does.
+        get_filename_component(KANGLE_CLOCK_CONFIG_INCLUDE "${KASYNC_CONFIG_HEADER}" DIRECTORY)
+        include(CheckLibraryExists)
+        check_library_exists(rt clock_gettime "" KANGLE_HAVE_LIBRT)
+        check_library_exists(pthread pthread_key_create "" KANGLE_HAVE_LIBPTHREAD)
+        set(KANGLE_CLOCK_TEST_ARGS --source "${CMAKE_CURRENT_SOURCE_DIR}" --cc "${CMAKE_C_COMPILER}"
+            --include "${KANGLE_CLOCK_CONFIG_INCLUDE}")
+        foreach (KANGLE_CLOCK_LIB rt pthread)
+            string(TOUPPER "${KANGLE_CLOCK_LIB}" KANGLE_CLOCK_LIB_UPPER)
+            if (KANGLE_HAVE_LIB${KANGLE_CLOCK_LIB_UPPER})
+                list(APPEND KANGLE_CLOCK_TEST_ARGS --link-library "${KANGLE_CLOCK_LIB}")
+            endif()
+        endforeach()
+        add_test(NAME socket_clock_regression
+            COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/socket_clock_regression.py"
+                ${KANGLE_CLOCK_TEST_ARGS})
+        set_tests_properties(socket_clock_regression PROPERTIES TIMEOUT 100 LABELS "unit;linux;clock")
         add_test(NAME idle_reclaim
             COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/idle_reclaim_regression.py" "$<TARGET_FILE:kangle>")
         set_tests_properties(idle_reclaim PROPERTIES TIMEOUT 90 LABELS "integration")
