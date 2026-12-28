@@ -15,7 +15,7 @@ import sys
 import tempfile
 import threading
 import time
-from runtime_fixture import copy_server, stop_server
+from runtime_fixture import copy_server, stop_server, wait_for_start
 
 import h2.config
 import h2.connection
@@ -288,7 +288,7 @@ def run(binary):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         frontend, tlsport = port(), port()
         subprocess.check_call(['openssl', 'req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-keyout', root+'/etc/key.pem', '-out', root+'/etc/cert.pem', '-days', '2', '-subj', '/CN=localhost'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cfg = "<config><worker_thread>2</worker_thread><timeout rw='8' connect='2'/>"
+        cfg = "<config><worker_thread>2</worker_thread><timeout rw='8' connect='2'/><log level='3'/>"
         cfg += "<listen ip='127.0.0.1' port='%dh' type='http'/><listen ip='127.0.0.1' port='%d' type='https' certificate='etc/cert.pem' certificate_key='etc/key.pem' http2='1'/>" % (frontend, tlsport)
         cfg += "<cache default='60' memory='16M' disk='0'/><request action='allow'><table name='BEGIN'>"
         for value in ('on', 'off', 'h2'):
@@ -302,14 +302,7 @@ def run(binary):
             output.write(cfg+'</config>')
         log = open(root+'/console.log', 'wb')
         proc = subprocess.Popen([server_binary, '-n', '-g'], stdout=log, stderr=log)
-        for _ in range(100):
-            try:
-                socket.create_connection(('127.0.0.1', frontend), timeout=.1).close()
-                break
-            except OSError:
-                time.sleep(.05)
-        else:
-            raise AssertionError('startup failed')
+        wait_for_start(proc, root+'/var/server.log')
 
         for origin in ('h1', 'h2'):
             for kind in ('h1', 'h2'):
@@ -330,7 +323,11 @@ def run(binary):
                             info = cn.info[sid]
                             check(sid not in cn.headers and sid not in cn.ended and [v for k, v in info[0] if k == 'link'] == [v for k, v in LINKS], label+' sends informational HEADERS without END_STREAM before final response')
                     else:
-                        check(gate[0].wait(3), label+' origin emits hints')
+                        emitted = gate[0].wait(3)
+                        if not emitted and kind == 'h1' and select.select([cn.sock], [], [], 0)[0]:
+                            status, _ = cn.head()
+                            raise AssertionError('%s: HTTP %d before origin gate for %s' % (label, status, path))
+                        check(emitted, label+' origin emits hints')
                     gate[1].set()
                     if kind == 'h1':
                         status, headers, body, _, tail = cn.finish()
