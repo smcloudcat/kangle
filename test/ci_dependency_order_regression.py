@@ -73,8 +73,9 @@ def validate(workflow):
     commands = steps[prepare].get('run', '').splitlines()
     installs = [shlex.split(line) for line in commands if 'apt-get -y install ' in line]
     assert len(installs) == 1, 'explicit apt dependency installation required'
-    required = {'gcc', 'g++', 'libsqlite3-dev', 'python3-venv', 'python3-yaml', 'cmake', 'openssl'}
-    assert required <= set(installs[0]), 'missing compiler/SQLite/Python/build dependency'
+    required = {'gcc', 'g++', 'libpcre2-dev', 'libsqlite3-dev', 'python3-venv', 'python3-yaml', 'cmake', 'openssl'}
+    assert required <= set(installs[0]), 'missing compiler/PCRE2/SQLite/Python/build dependency'
+    assert 'libpcre3-dev' not in installs[0], 'Ubuntu 26.04 no longer provides libpcre3-dev'
     assert commands.index('sudo apt-get update') < next(
         i for i, command in enumerate(commands) if 'apt-get -y install ' in command)
     assert 'python3 -m venv' in steps[prepare]['run'], 'integration Python venv'
@@ -100,7 +101,7 @@ class DependencyOrder(unittest.TestCase):
 
     def test_negative_controls(self):
         mutations = ('late_prepare', 'late_submodule', 'late_node', 'missing_gcc',
-                     'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
+                     'missing_pcre2', 'legacy_pcre', 'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
                      'early_host_service', 'missing_host_binary', 'missing_csrf_token',
                      'csrf_before_build', 'missing_checkpoint', 'missing_release', 'missing_faults',
                      'shared_output', 'wrong_build', 'wrong_recovery_binary')
@@ -148,8 +149,11 @@ class DependencyOrder(unittest.TestCase):
                                 (target == 'node' and step.get('uses', '').startswith('actions/setup-node@')))
                     steps.remove(step)
                     steps.insert(steps.index(standalone) + 1, step)
+                elif mutation == 'legacy_pcre':
+                    prepare = next(step for step in steps if step.get('name') == 'prepare')
+                    prepare['run'] = prepare['run'].replace(' libpcre2-dev', ' libpcre2-dev libpcre3-dev')
                 elif mutation.startswith('missing_') and mutation != 'missing_async':
-                    package = {'missing_gcc': 'gcc', 'missing_sqlite': 'libsqlite3-dev',
+                    package = {'missing_gcc': 'gcc', 'missing_pcre2': 'libpcre2-dev', 'missing_sqlite': 'libsqlite3-dev',
                                'missing_yaml': 'python3-yaml'}[mutation]
                     prepare = next(step for step in steps if step.get('name') == 'prepare')
                     prepare['run'] = prepare['run'].replace(' ' + package + ' ', ' ')
