@@ -22,8 +22,7 @@ def copy_server(binary, bindir):
 
 
 def wait_for_start(proc, server_log):
-    # Accept can start before the last configuration callback. Match this PID
-    # so a restart never reuses a previous process's readiness marker.
+    # Match this PID so a restart never reuses the previous process's marker.
     path = Path(server_log)
     marker = ('Start success [pid=%d].' % proc.pid).encode('ascii')
     deadline = time.monotonic() + 20

@@ -633,7 +633,13 @@ int do_config_thread(void* first_time, int argc) {
 		init_config();
 		load_lang();
 	}
-	kconfig::reload();
+	bool loaded = kconfig::reload();
+	if (first_time && loaded) {
+		// All configuration sources and initial callbacks must finish before
+		// another selector can dispatch the first request to a virtual host.
+		auto locker = KVirtualHostManage::locker();
+		KVirtualHostManage::get_listen()->Start();
+	}
 	katom_set((void*)&load_config_progress, 0);
 	return 0;
 }

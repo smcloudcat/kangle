@@ -11,7 +11,7 @@ from runtime_fixture import wait_for_start
 
 
 class Management:
-    def __init__(self, root, port):
+    def __init__(self, root, port, *, log_level=3):
         (root / 'webadmin').mkdir()
         shutil.copy2(Path(__file__).resolve().parents[1] / 'webadmin/core.whm', root / 'webadmin')
         self.port = port
@@ -20,7 +20,7 @@ class Management:
         password = secrets.token_hex(24)
         self.credentials = {'username': 'fixture', 'password': password}
         self.auth = {'Authorization': 'Basic ' + base64.b64encode(('fixture:' + password).encode()).decode()}
-        self.xml = f'''<log level="3"/><listen ip="127.0.0.1" port="{port}" type="manage"/>
+        self.xml = f'''<log level="{log_level}"/><listen ip="127.0.0.1" port="{port}" type="manage"/>
 <admin user="fixture" password="{password}" auth_type="basic" crypt="plain" admin_ips="127.0.0.1"/>
 <api name="whm" file="buildin:whm" type="mt"/>'''
 

@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 
 SERVER_TESTS = {
-    'config_roundtrip', 'connection_list_limit', 'idle_reclaim', 'connect_timeout',
+    'startup_ready', 'config_roundtrip', 'connection_list_limit', 'idle_reclaim', 'connect_timeout',
     'queue_budget', 'queue_wait', 'queue_lifecycle',
     'rate_budget', 'io_budget', 'body_budget', 'header_field_limits', 'header_read_timeout',
 }

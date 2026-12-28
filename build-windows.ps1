@@ -49,7 +49,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Kangle CMake configuration failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Kangle compilation failed' }
 
 $ctest = Join-Path (Split-Path $cmake -Parent) 'ctest.exe'
-$required = @('protocol_regression', 'dav_lock_regression', 'html_escape_regression', 'config_roundtrip', 'queue_wait', 'queue_lifecycle')
+$required = @('protocol_regression', 'dav_lock_regression', 'html_escape_regression', 'startup_ready', 'config_roundtrip', 'queue_wait', 'queue_lifecycle')
 $pattern = '^(' + ($required -join '|') + ')$'
 $report = Join-Path $BuildDirectory 'required-windows.xml'
 & $ctest --test-dir $BuildDirectory -C RelWithDebInfo -R $pattern --no-tests=error --output-on-failure --output-junit $report

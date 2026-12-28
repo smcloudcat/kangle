@@ -449,6 +449,10 @@ if (BUILD_TESTING)
             "$<TARGET_FILE:kangle>")
     set_tests_properties(queue_budget PROPERTIES TIMEOUT 180 LABELS "integration")
     if (NOT HTTP_PROXY)
+        add_test(NAME startup_ready
+            COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/startup_ready_regression.py"
+                "$<TARGET_FILE:kangle>")
+        set_tests_properties(startup_ready PROPERTIES TIMEOUT 60 LABELS "integration")
         set(QUEUE_TRANSPORT_CHECKS)
         if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT LINUX_IOURING)
             list(APPEND QUEUE_TRANSPORT_CHECKS --epoll-reset)

@@ -207,11 +207,13 @@ public:
 		delete key;
 	}
 	void sync_flag(kgl_ssl_ctx *ssl_ctx);
+	void start();
 	bool empty()
 	{
 		return key->dynamic==0 && key->global==0;
 	}
 	KListenKey *key;
+	bool prepared = false;
 	kserver *server;	
 #ifdef ENABLE_HTTP3
 	KHttp3Server* h3_server;
@@ -239,6 +241,7 @@ public:
 	void GetListenWhm(WhmContext *ctx);
 	void dump(kgl::serializable* s);
 	void QueryDomain(domain_t host,int port, WhmContext *ctx);
+	void Start();
 	void Close();
 	bool IsEmpty()
 	{
@@ -246,12 +249,12 @@ public:
 	}
 private:
 	krb_tree listens;
+	bool accepting = false;
 	void add(KListenKey *key, KSslConfig *ssl_config, KVirtualHost *vh);
 	void Delete(KListenKey *key,KVirtualHost *vh);
 	void parse_port(const char *port, KListenKey *lk,KVirtualHost *vh);
 	void parseListen(const char *listen,std::list<KListenKey *> &lk, KVirtualHost* vh);
 	void parseListen(KListenHost *lh,std::list<KListenKey *> &lk);
-	bool init_listen(KListenKey *lk, KListen *listen, kgl_ssl_ctx *ssl_ctx);
 	void getListenKey(KListenHost *lh,bool ipv4,std::list<KListenKey *> &lk);
 	void getListenKey(KListenHost *lh,const char *port,bool ipv4,std::list<KListenKey *> &lk);
 	int failedTries;

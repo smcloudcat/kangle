@@ -22,14 +22,6 @@ static void kgl_release_vh_container(void *ctx)
 	vhc->release();
 }
 
-static bool kserver_start(kserver *server,KListenKey *lk, kgl_ssl_ctx *ssl_ctx)
-{
-	if (!kserver_bind(server, lk->ip.c_str(), lk->port, ssl_ctx)) {
-		return false;
-	}
-	return start_http_server(server, lk->get_socket_flag());
-}
-
 void kgl_vhc_add_global_vh(KVirtualHostContainer* vhc, KVirtualHost *vh)
 {
 #ifndef HTTP_PROXY
@@ -100,7 +92,7 @@ void KListen::sync_flag(kgl_ssl_ctx *ssl_ctx)
 		}
 		vhc->addRef();
 		h3_server->bind_data(kgl_release_vh_container, vhc);
-		// An existing HTTPS listener does not go through init_listen again.
+		// An existing HTTPS listener does not go through start() again.
 		if (KBIT_TEST(server->flags, KGL_SERVER_START)) {
 			kgl_set_flag((uint32_t *)&server->flags, WORK_MODEL_ALT_H3, h3_server->start());
 		}
@@ -195,17 +187,21 @@ void KDynamicListen::add(KListenKey *key, KSslConfig *ssl_config, KVirtualHost *
 		listen->h3_server->update_ssl_ctx(ssl_ctx);
 	}
 #endif
-	if (!KBIT_TEST(server->flags, KGL_SERVER_START)) {
-		init_listen(listen->key, listen, ssl_ctx);
-#ifdef KSOCKET_SSL
-	} else if (ssl_ctx) {
-		kserver_set_ssl_ctx(server, (kgl_ssl_ctx *)ssl_ctx);
-#endif
-	}
 	if (vh) {
 		get_vh_container(server)->bind_vh(vh, true);
 	}
-	return;
+	// kserver_bind takes ownership of the TLS context but opens no sockets.
+	// Later files can still add hosts or update TLS on this same endpoint.
+	if (!listen->prepared) {
+		listen->prepared = kserver_bind(server, listen->key->ip.c_str(), listen->key->port, ssl_ctx);
+#ifdef KSOCKET_SSL
+	} else if (ssl_ctx) {
+		kserver_set_ssl_ctx(server, ssl_ctx);
+#endif
+	}
+	if (accepting) {
+		listen->start();
+	}
 }
 void KDynamicListen::AddDynamic(const char *str,KVirtualHost *vh)
 {
@@ -326,16 +322,32 @@ void KDynamicListen::parseListen(const char *listen,std::list<KListenKey *> &lks
 	}
 	free(buf);
 }
-bool KDynamicListen::init_listen(KListenKey *lk, KListen *listen, kgl_ssl_ctx *ssl_ctx)
+void KListen::start()
 {
 	kassert(is_selector_manager_init());
-	bool result = kserver_start(listen->server, lk, ssl_ctx);
-#ifdef ENABLE_HTTP3
-	if (result && listen->h3_server) {		
-		kgl_set_flag((uint32_t *)&listen->server->flags, WORK_MODEL_ALT_H3, listen->h3_server->start());
+	if (!prepared || KBIT_TEST(server->flags, KGL_SERVER_START)) {
+		return;
+	}
+#ifdef KSOCKET_SSL
+	if (KBIT_TEST(server->flags, KGL_SERVER_SSL) && !server->ssl_ctx) {
+		return;
 	}
 #endif
-	return result;
+	if (!start_http_server(server, key->get_socket_flag())) {
+		return;
+	}
+#ifdef ENABLE_HTTP3
+	if (h3_server) {
+		kgl_set_flag((uint32_t *)&server->flags, WORK_MODEL_ALT_H3, h3_server->start());
+	}
+#endif
+}
+void KDynamicListen::Start()
+{
+	accepting = true;
+	for (krb_node* node = rb_first(&listens.root); node; node = rb_next(node)) {
+		static_cast<KListen*>(node->data)->start();
+	}
 }
 void KDynamicListen::getListenKey(KListenHost *lh,bool ipv4,std::list<KListenKey *> &lk)
 {
