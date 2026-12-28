@@ -94,7 +94,8 @@ def run(binary, root, recovery, previous):
             edited = published[0] + b'\n<!-- unrelated edit -->\n'
             config.write_bytes(edited)
             with process(recovery) as proc:
-                assert proc.wait(timeout=10) == 1
+                status = proc.wait(timeout=10)
+                assert status == 1, f'expected startup refusal (1) for edited config, got {status}'
             assert config.read_bytes() == edited
             assert (io.read_bytes(), journal.read_bytes()) == published[1:]
             config.write_bytes(published[0])

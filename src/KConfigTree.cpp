@@ -1,6 +1,7 @@
 #include <string.h>
 #include <algorithm>
 #include "KConfigTree.h"
+#include "extern.h"
 #include "kmalloc.h"
 #include "KConfig.h"
 #include "kfiber.h"
@@ -378,7 +379,7 @@ namespace kconfig {
 		void scan(KConfigFileScanInfo* info) override {
 			if (is_first_config && !recover_settings()) {
 				klog(KLOG_ERR, "cannot recover settings; preserve config.xml.settings-txn and check configuration files before restart\n");
-				exit(EXIT_FAILURE);
+				fatal_exit(EXIT_FAILURE);
 			}
 #ifdef KANGLE_ETC_DIR
 			KString config_dir = KANGLE_ETC_DIR;
