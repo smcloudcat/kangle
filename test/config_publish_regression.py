@@ -1,5 +1,7 @@
 """Linux only: run against the separately linked test/settings_faults fixture."""
+import argparse
 from contextlib import contextmanager
+import filecmp
 import http.client
 import os
 from pathlib import Path
@@ -17,10 +19,9 @@ if sys.flags.optimize:
     raise SystemExit('settings fault regression requires Python assertions')
 
 
-def run(binary, root):
+def run(binary, root, recovery, previous):
     for name in ('etc', 'ext', 'bin', 'var', 'tmp', 'log', 'www'):
         (root / name).mkdir()
-    executable = copy_server(str(binary), str(root / 'bin'))
     with socket.socket() as reserve:
         reserve.bind(('127.0.0.1', 0))
         admin = Management(root, reserve.getsockname()[1])
@@ -35,32 +36,43 @@ def run(binary, root):
     fields = dict(item=4, worker_io=7, max_post_size='16M')
 
     @contextmanager
-    def service(fault=''):
+    def process(program, fault=''):
+        executable = copy_server(str(program), str(root / 'bin'))
         with patch.dict(os.environ, KANGLE_TEST_SETTINGS_FAULT=fault):
             proc = start_server(executable, root)
         try:
-            admin.wait_ready(proc)
             yield proc
         finally:
             stop_server(proc, executable)
             proc._kangle_log.close()
 
-    def verify_originals():
+    def verify_files():
         assert (config.read_bytes(), io.read_bytes()) == originals
         assert not journal.exists() and not Path(str(journal) + '.tmp').exists()
         assert not config.with_suffix('.xml.tmp').exists() and not io.with_suffix('.xml.tmp').exists()
+
+    def verify_originals():
+        verify_files()
         live = admin.result('config&item=4')
         assert int(live['worker_io']) == 2 and live['max_post_size'] == '8M'
 
-    for fault in ('first', 'last', 'undo', 'commit'):
-        with service(fault) as proc:
+    def restart(program):
+        with process(program) as proc:
+            admin.wait_ready(proc)
             verify_originals()
-            if fault in ('first', 'last'):
+        verify_files()
+
+    for fault in ('first', 'last', 'undo', 'commit', 'resume'):
+        injection = 'last' if fault == 'resume' else fault
+        with process(binary, injection) as proc:
+            admin.wait_ready(proc)
+            verify_originals()
+            if injection in ('first', 'last'):
                 try:
                     admin.post(api, fields)
                     raise AssertionError('interrupted save returned an HTTP response')
                 except (http.client.RemoteDisconnected, http.client.IncompleteRead, ConnectionResetError):
-                    assert proc.wait(timeout=5) == (81 if fault == 'first' else 82)
+                    assert proc.wait(timeout=5) == (81 if injection == 'first' else 82)
             elif fault == 'undo':
                 assert 'partial save' in admin.submit(api, fields, success=False)
                 live = admin.result('config&item=4')
@@ -74,13 +86,47 @@ def run(binary, root):
             if fault != 'commit':
                 assert journal.stat().st_mode & 0o777 == 0o600
                 assert ET.parse(io).find('io').get('worker') == '7'
-                expected = '16M' if fault == 'last' else '8M'
+                expected = '16M' if injection == 'last' else '8M'
                 assert ET.parse(config).findtext('max_post_size') == expected
-        with service():
-            verify_originals()
+        if fault == 'resume':
+            # An independent edit must stop recovery before *any* file is restored.
+            published = config.read_bytes(), io.read_bytes(), journal.read_bytes()
+            edited = published[0] + b'\n<!-- unrelated edit -->\n'
+            config.write_bytes(edited)
+            with process(recovery) as proc:
+                assert proc.wait(timeout=10) == 1
+            assert config.read_bytes() == edited
+            assert (io.read_bytes(), journal.read_bytes()) == published[1:]
+            config.write_bytes(published[0])
+            # Now interrupt recovery itself after its first reverse replacement.
+            with process(binary, 'first') as proc:
+                assert proc.wait(timeout=10) == 81
+            assert config.read_bytes() == originals[0]
+            assert (io.read_bytes(), journal.read_bytes()) == published[1:]
+            print('PASS: rejected changed file, retained journal and interrupted recovery after one restore')
+        restart(recovery)
         print('PASS: %s fault, verified exact original bytes, runtime values and journal cleanup' % fault)
+        if previous and fault in ('first', 'last', 'resume'):
+            # Never let a binary without recovery support open a pending set.
+            verify_files()
+            restart(previous)
+            restart(recovery)
+            print('PASS: %s recovery -> previous binary -> candidate, same configuration and runtime values' % fault)
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('fixture', type=Path)
+    parser.add_argument('--recover-with', type=Path, help='normal candidate server for recovery')
+    parser.add_argument('--rollback-to', type=Path, help='previous server to exercise after recovery')
+    args = parser.parse_args()
+    fixture = args.fixture.resolve(strict=True)
+    recovery = args.recover_with.resolve(strict=True) if args.recover_with else fixture
+    if args.recover_with and filecmp.cmp(fixture, recovery, shallow=False):
+        parser.error('--recover-with must be different from the fault fixture')
+    previous = args.rollback_to.resolve(strict=True) if args.rollback_to else None
+    if previous and (not args.recover_with or any(filecmp.cmp(previous, program, shallow=False)
+                                                 for program in (fixture, recovery))):
+        parser.error('--rollback-to requires a distinct previous server and --recover-with')
     with tempfile.TemporaryDirectory(prefix='kangle-publish-') as tmp:
-        run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
+        run(fixture, Path(tmp), recovery, previous)

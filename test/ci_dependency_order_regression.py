@@ -45,7 +45,9 @@ def validate(workflow):
     faults = named('isolated epoll and settings recovery regressions')
     assert release < faults, 'separate test fixture after the native package checks'
     fixture = steps[faults].get('run', '')
-    assert 'cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults"' in fixture
+    configure = next((line for line in fixture.splitlines() if line.startswith(
+        'cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults"')), '')
+    assert '-DKANGLE_RECOVERY_BINARY=$KANGLE_BUILD/kangle' in shlex.split(configure), 'exercise the normal build on recovery'
     assert 'ctest --test-dir "$RUNNER_TEMP/settings-faults" --no-tests=error' in fixture
     csrf_service = named('management CSRF service regressions')
     assert make < csrf_service, 'CSRF service probe requires the built binary'
@@ -101,7 +103,7 @@ class DependencyOrder(unittest.TestCase):
                      'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
                      'early_host_service', 'missing_host_binary', 'missing_csrf_token',
                      'csrf_before_build', 'missing_checkpoint', 'missing_release', 'missing_faults',
-                     'shared_output', 'wrong_build')
+                     'shared_output', 'wrong_build', 'wrong_recovery_binary')
         for mutation in mutations:
             with self.subTest(mutation=mutation):
                 workflow = deepcopy(self.workflow)
@@ -111,6 +113,10 @@ class DependencyOrder(unittest.TestCase):
                     workflow['jobs']['build']['env']['KANGLE_BUILD'] = '${{ github.workspace }}/build'
                 elif mutation == 'wrong_build':
                     next(step for step in steps if step.get('name') == 'make')['run'] = 'cmake --build build'
+                elif mutation == 'wrong_recovery_binary':
+                    fixture = next(step for step in steps if step.get('name') ==
+                                   'isolated epoll and settings recovery regressions')
+                    fixture['run'] = fixture['run'].replace('$KANGLE_BUILD/kangle', 'build/kangle')
                 elif mutation == 'missing_faults':
                     steps.remove(next(step for step in steps if step.get('name') ==
                                       'isolated epoll and settings recovery regressions'))

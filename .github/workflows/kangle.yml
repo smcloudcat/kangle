@@ -121,7 +121,7 @@ jobs:
       run: python3 -B test/ci_release_regression.py "$KANGLE_BUILD"
     - name: isolated epoll and settings recovery regressions
       run: |
-        cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults" -DCMAKE_BUILD_TYPE=Release -DENABLE_BROTLI=ON
+        cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults" -DCMAKE_BUILD_TYPE=Release -DENABLE_BROTLI=ON -DKANGLE_RECOVERY_BINARY="$KANGLE_BUILD/kangle"
         cmake --build "$RUNNER_TEMP/settings-faults" --target kangle --parallel 2
         ctest --test-dir "$RUNNER_TEMP/settings-faults" --no-tests=error --output-on-failure --output-junit "$KANGLE_BUILD/Testing/settings-faults.xml"
     - name: internal download integrity regressions

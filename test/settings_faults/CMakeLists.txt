@@ -18,6 +18,15 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 enable_testing()
 add_test(NAME settings_publish_faults COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/../config_publish_regression.py" "$<TARGET_FILE:kangle>")
+if (DEFINED KANGLE_RECOVERY_BINARY)
+    if (NOT IS_ABSOLUTE "${KANGLE_RECOVERY_BINARY}" OR NOT EXISTS "${KANGLE_RECOVERY_BINARY}")
+        message(FATAL_ERROR "KANGLE_RECOVERY_BINARY must point to the absolute path of a built server")
+    endif()
+    add_test(NAME settings_release_recovery COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/../config_publish_regression.py" "$<TARGET_FILE:kangle>"
+        --recover-with "${KANGLE_RECOVERY_BINARY}")
+    set_tests_properties(settings_release_recovery PROPERTIES TIMEOUT 90)
+endif()
 add_test(NAME epoll_queue_lifecycle COMMAND "${Python3_EXECUTABLE}" -B
     "${CMAKE_CURRENT_SOURCE_DIR}/../queue_wait_regression.py" "$<TARGET_FILE:kangle>" --lifecycle 128 --epoll-reset)
 add_test(NAME epoll_queue_wait COMMAND "${Python3_EXECUTABLE}" -B
