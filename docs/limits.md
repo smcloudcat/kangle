@@ -140,6 +140,8 @@ python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/
 python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
 python3 test/queue_budget_regression.py build/kangle       # 兼容模式：队满立即 503，取得名额后判定 rw
 python3 test/queue_wait_regression.py build/kangle         # 独立时限、容量归还、热更新、扩容和交接竞态
+python3 -B test/reload_stability_regression.py build/kangle --cycles 300 --delay 0.9 --output reload.json
+python3 -B test/reload_stability_regression.py build/kangle --template test/control-config-smoke.xml --uncached
 python3 test/connect_timeout_regression.py build/kangle     # 9 组现代/旧格式、标签顺序、零值回退与下限（约 45–60 秒）
 python3 test/cache_move_regression.py                       # 死对象清理批量（一轮 1025 个）与 move 的并发门（需 g++）
 ctest -R '^socket_clock_regression$' --output-on-failure    # 连接/读写超时不随墙钟跳变（Linux，子进程注入，约 20 秒）
@@ -152,6 +154,14 @@ ctest -R '^socket_clock_regression$' --output-on-failure    # 连接/读写超�
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
 
 `request_budget_regression.py` 的写法是“把边界钉在具体字节上”：一个头部块**恰好** 4194304 字节必须换来 200，**多 1 字节**必须拿不到 200 且连接被关，之后服务仍然可用（证明关掉的是一条连接而不是进程）。两侧各失败一次才算证明：把常量降到 1 MiB，4 MiB 那一侧就变空响应；升到 8 MiB，4 MiB+1 那一侧就返回 200。边界正好落在常量上，是因为接收缓冲从 8192 开始翻倍，`8192 × 2⁹ == 4194304`，最后一次扩容恰好停在常量处。
+
+### 热重载与连接回收
+
+Windows 和 Linux 的普通服务器构建可用 `ctest -L reload --output-on-failure` 跑两个短用例，每个预热 3 轮、正式 6 轮。`reload_stability` 保留发布模板的默认缓存，记录切换目录后原 URL 是否仍返回上一版，定向清理该 URL 后必须得到本轮正文。`reload_control` 在控制台示例副本里补上 HTML 类型并关闭默认缓存，第一次请求就必须返回本轮正文。要单独比较缓存影响，用同一模板分别带和不带 `--uncached` 运行。
+
+脚本仅在临时目录运行服务副本，替换管理配置、端口及日志，不加载模板的外部模块，使用 4 个事件线程和回环源站。每轮让一个回源请求跨越站点加载，核对 12 条 HTTP/1 长连接及完整正文，交替停用和删除动态站点。每次核对监听列表，预热时还实测两种移除方式都拒绝新连接，并验证 XML 错误保留在用配置。`--delay` 是移除站点前的停留秒数，不是整轮周期。
+
+`--output` 成功时写入程序摘要、计数和逐轮样本，不保存运行配置。`samples[0]` 是最后一次预热，统计从第 1 轮开始。`opened` 是回源仍在等待时的服务进程采样，`drained` 在客户端关闭 100 ms 后采样。Linux 读 `/proc` 的 FD 数和 VmRSS，Windows 读进程句柄数和工作集，不能跨系统比较绝对值。每轮要求回收至少 12 个句柄或 FD；若残留数超过预热基线 2 个，最多额外等待 3 秒。回收后内存不得超过基线 8 MiB。这些是此合成负载的回归门槛，不是容量上限；通过不排除缓慢增长或两次采样间的峰值。长测还应分段对比高水位、趋势并复核业务负载。
 
 ## 五、相关文档
 

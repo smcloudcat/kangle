@@ -453,6 +453,15 @@ if (BUILD_TESTING)
             COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/startup_ready_regression.py"
                 "$<TARGET_FILE:kangle>")
         set_tests_properties(startup_ready PROPERTIES TIMEOUT 60 LABELS "integration")
+        if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME reload_stability
+                COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/reload_stability_regression.py"
+                    "$<TARGET_FILE:kangle>")
+            add_test(NAME reload_control
+                COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/reload_stability_regression.py"
+                    "$<TARGET_FILE:kangle>" --template test/control-config-smoke.xml --uncached)
+            set_tests_properties(reload_stability reload_control PROPERTIES TIMEOUT 90 LABELS "integration;reload")
+        endif()
         set(QUEUE_TRANSPORT_CHECKS)
         if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT LINUX_IOURING)
             list(APPEND QUEUE_TRANSPORT_CHECKS --epoll-reset)

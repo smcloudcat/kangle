@@ -64,7 +64,7 @@ foreach ($f in 'include/sqlite3.h', 'include/sqlite3ext.h', 'include/sqlite3-vcp
 
 | 项目 | 产物 |
 | --- | --- |
-| Kangle | `build/install`（含 `bin/sqlite3.dll` 和开发头文件；脚本会运行协议、DAV、HTML 转义、启动首请求、配置往返、队列时限和队列生命周期七项测试，需 Python 3） |
+| Kangle | `build/install`（含 `bin/sqlite3.dll` 和开发头文件；脚本会运行协议、DAV、HTML 转义、启动首请求、两套模板热重载、配置往返、队列时限和队列生命周期九项测试，需 Python 3） |
 | kwaf / kwebp | 各自的 `build/Release/*.dll`，依赖先编好的 Kangle `build/install` |
 
 脚本默认读取 `deps` 下的依赖。可用 `-DependencyRoot` 换一套依赖，`-BuildDirectory` 换构建目录，kwaf/kwebp 的 `-KangleDirectory` 指定 Kangle 安装目录。
