@@ -21,10 +21,9 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from runtime_fixture import copy_server, stop_server
+from runtime_fixture import copy_server, stop_server, wait_for_start
 
 USER = 'admin'
 PASSWORD = 'hunter2'
@@ -42,7 +41,7 @@ class Instance:
         for name in ('etc', 'ext', 'bin', 'var', 'tmp', 'log', 'www', 'webadmin'):
             os.makedirs(os.path.join(self.root, name))
         self.port = free_port()
-        config = ('<config><worker_thread>2</worker_thread>\n'
+        config = ('<config><worker_thread>2</worker_thread><log level="3"/>\n'
                   '<listen ip="127.0.0.1" port="%d" type="manage"/>\n'
                   '<admin user="%s" password="%s" auth_type="basic" crypt="plain"/>\n'
                   '<max_connect_info>%d</max_connect_info>\n'
@@ -57,36 +56,19 @@ class Instance:
                                      stdout=self.log, stderr=self.log)
 
     def wait_ready(self):
-        deadline = time.monotonic() + 15
-        while True:
-            if self.proc.poll() is not None:
-                raise AssertionError('server exited before readiness')
-            try:
-                with socket.create_connection(('127.0.0.1', self.port), timeout=.2):
-                    return
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise AssertionError('management listener did not start')
-                time.sleep(.05)
+        wait_for_start(self.proc, os.path.join(self.root, 'var', 'server.log'))
 
     def credential(self):
         return 'Basic ' + base64.b64encode(
             ('%s:%s' % (USER, PASSWORD)).encode('ascii')).decode('ascii')
 
-    def connection_page(self):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=15)
-        try:
-            conn.request('GET', '/connection', headers={
-                'Host': 'localhost:%d' % self.port,
-                'Authorization': self.credential()})
-            response = conn.getresponse()
-            return response.status, response.read()
-        finally:
-            conn.close()
-
-    def idle_socket(self):
-        sock = socket.create_connection(('127.0.0.1', self.port), timeout=5)
-        return sock
+    def connection_page(self, conn):
+        conn.request('GET', '/connection', headers={
+            'Host': 'localhost:%d' % self.port,
+            'Authorization': self.credential()})
+        response = conn.getresponse()
+        assert response.status == 200, 'the manage page must be served, got %d' % response.status
+        return response.read()
 
     def close(self):
         stop_server(self.proc, self.executable)
@@ -103,18 +85,20 @@ def rows(body):
 
 def run(binary, limit, expected, checks):
     instance = Instance(binary, limit)
-    sockets = []
+    connections = []
     try:
         instance.wait_ready()
-        # Three idle accepted connections; the /connection request itself is
-        # the fourth, so the list always has more candidates than the limit.
-        for _ in range(3):
-            sockets.append(instance.idle_socket())
-        time.sleep(.2)
-        status, body = instance.connection_page()
-        assert status == 200, 'the manage page must be served, got %d' % status
+        # A TCP handshake can complete before accept. Read a response on each
+        # socket and leave it idle on keep-alive while opening the next one.
+        for count in range(1, 5):
+            conn = http.client.HTTPConnection('127.0.0.1', instance.port, timeout=5)
+            connections.append(conn)
+            body = instance.connection_page(conn)
+            assert b'<!-- total_connect=%d -->' % count in body, \
+                'expected %d accepted connections: %r' % (count, body[:200])
+            if count < 4:
+                assert conn.sock is not None, 'management connection did not stay open'
         shown = rows(body)
-        total = body.count(b'(total:%d)' % expected) if expected else 0
         checks.append('max_connect_info=%d -> %d rows shown' % (limit, shown))
         assert shown == expected, \
             ('max_connect_info=%d listed %d rows, expected %d'
@@ -123,8 +107,8 @@ def run(binary, limit, expected, checks):
             'the header must agree with the row count (%d): %r' % (shown, body[:400])
         assert instance.proc.poll() is None, 'the process is still running'
     finally:
-        for sock in sockets:
-            sock.close()
+        for conn in connections:
+            conn.close()
         instance.close()
 
 
