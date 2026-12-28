@@ -49,8 +49,10 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
-    # An output forced back to the source tree's build/ must fail CI.
     env:
+      # Match build-windows.ps1 for both builds: kasync still declares CMake 2.8.
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      # An output forced back to the source tree's build/ must fail CI.
       KANGLE_BUILD: ${{ github.workspace }}/build/io_uring
 
     steps:

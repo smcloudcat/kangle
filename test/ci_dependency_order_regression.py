@@ -25,6 +25,7 @@ WORKFLOW = ROOT / '.github/workflows/kangle.yml'
 def validate(workflow):
     job = workflow['jobs']['build']
     assert job.get('env', {}).get('KANGLE_BUILD') == '${{ github.workspace }}/build/io_uring'
+    assert job['env'].get('CMAKE_POLICY_VERSION_MINIMUM') == '3.5', 'CMake 4 compatibility for both builds'
     steps = job['steps']
 
     def named(name):
@@ -101,7 +102,8 @@ class DependencyOrder(unittest.TestCase):
 
     def test_negative_controls(self):
         mutations = ('late_prepare', 'late_submodule', 'late_node', 'missing_gcc',
-                     'missing_pcre2', 'legacy_pcre', 'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
+                     'missing_pcre2', 'legacy_pcre', 'missing_sqlite', 'missing_yaml',
+                     'duplicate_submodule', 'missing_async', 'missing_policy',
                      'early_host_service', 'missing_host_binary', 'missing_csrf_token',
                      'csrf_before_build', 'missing_checkpoint', 'missing_release', 'missing_faults',
                      'shared_output', 'wrong_build', 'wrong_recovery_binary')
@@ -112,6 +114,8 @@ class DependencyOrder(unittest.TestCase):
                 standalone = next(step for step in steps if step.get('name') == 'standalone safety regressions')
                 if mutation == 'shared_output':
                     workflow['jobs']['build']['env']['KANGLE_BUILD'] = '${{ github.workspace }}/build'
+                elif mutation == 'missing_policy':
+                    del workflow['jobs']['build']['env']['CMAKE_POLICY_VERSION_MINIMUM']
                 elif mutation == 'wrong_build':
                     next(step for step in steps if step.get('name') == 'make')['run'] = 'cmake --build build'
                 elif mutation == 'wrong_recovery_binary':
@@ -153,8 +157,8 @@ class DependencyOrder(unittest.TestCase):
                     prepare = next(step for step in steps if step.get('name') == 'prepare')
                     prepare['run'] = prepare['run'].replace(' libpcre2-dev', ' libpcre2-dev libpcre3-dev')
                 elif mutation.startswith('missing_') and mutation != 'missing_async':
-                    package = {'missing_gcc': 'gcc', 'missing_pcre2': 'libpcre2-dev', 'missing_sqlite': 'libsqlite3-dev',
-                               'missing_yaml': 'python3-yaml'}[mutation]
+                    package = {'missing_gcc': 'gcc', 'missing_pcre2': 'libpcre2-dev',
+                               'missing_sqlite': 'libsqlite3-dev', 'missing_yaml': 'python3-yaml'}[mutation]
                     prepare = next(step for step in steps if step.get('name') == 'prepare')
                     prepare['run'] = prepare['run'].replace(' ' + package + ' ', ' ')
                 elif mutation == 'duplicate_submodule':
