@@ -127,12 +127,26 @@ KGL_RESULT open_queued_fetchobj(KHttpRequest* rq, KFetchObject* fo, kgl_input_st
 	if (!queue) {
 		return fo->Open(rq, in, out);
 	}
-	int64_t begin_lock_time = kgl_current_msec;
-	if (!queue->start()) {
+	const int64_t begin_lock_time = kgl_monotonic_msec();
+	const auto seconds = conf.queue_time_out.load(std::memory_order_relaxed);
+	const int64_t deadline = seconds ? begin_lock_time + (int64_t)seconds * 1000 : 0;
+	const auto admission = queue->start(deadline, conf.read_hup ? rq->sink : nullptr);
+	if (admission == KRequestQueue::Admission::Disconnected) {
+		rq->ctx.read_huped = true;
+		KBIT_SET(rq->sink->data.flags, RQ_CONNECTION_CLOSE);
+		rq->sink->shutdown();
+		return KGL_ESOCKET_BROKEN;
+	}
+	if (admission == KRequestQueue::Admission::Busy) {
 		return out->f->error(out->ctx, STATUS_SERVICE_UNAVAILABLE, _KS("Server is busy."));
 	}
+	if (admission == KRequestQueue::Admission::Expired) {
+		return out->f->error(out->ctx, STATUS_SERVICE_UNAVAILABLE, _KS("Wait in queue time out."));
+	}
 	defer(queue->stop());
-	if (kgl_current_msec - begin_lock_time > conf.time_out * 1000) {
+	// A handoff may win the lock yet arrive at this selector after its deadline.
+	const auto now = kgl_monotonic_msec();
+	if (deadline ? now >= deadline : now - begin_lock_time > (int64_t)conf.time_out * 1000) {
 		return out->f->error(out->ctx, STATUS_SERVICE_UNAVAILABLE, _KS("Wait in queue time out."));
 	}
 	return fo->Open(rq, in, out);

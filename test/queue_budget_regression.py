@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""`<per_queue>` bounds the queue, but the "wait in queue" timeout is not one.
+"""Legacy queue policy when the optional timeout@queue deadline is absent.
 
 Run: python3 test/queue_budget_regression.py /path/to/kangle
 
 docs/limits.md described the upstream request queue as "reaching max_queue
 answers 503 at once; waiting longer than <timeout rw> answers 503".  Both
 statements are true, but the second hides the part that matters: the wait
-itself has no deadline.
+itself has no deadline in this mode. See queue_wait_regression.py for opt-in waits.
 
-kfiber_mutex_try_lock() returns -1 immediately when count >= max_queue, so a
+KRequestQueue::start() returns Busy immediately at a nonzero max_queue, so a
 request arriving at a full queue is refused at once.  Otherwise it increments
 count and *then* parks the fiber until a worker slot frees up, without any
 timeout.  HttpFiber.cpp measures the elapsed time only after that wait and
@@ -45,6 +45,9 @@ import threading
 import time
 from runtime_fixture import copy_server, stop_server
 
+if sys.flags.optimize:
+    raise SystemExit('queue regression requires Python assertions')
+
 HOLD = 12           # seconds the origin keeps the worker busy (1 byte per second)
 RW = 5              # <timeout rw>; kangle raises anything below 5 to 5
 
@@ -55,13 +58,19 @@ class SlowOrigin(http.server.BaseHTTPRequestHandler):
     make the proxy answer 504 instead of keeping the slot occupied)."""
 
     def do_GET(self):
+        self.server.record('origin accepted request')
         self.server.started.set()
         self.send_response(200)
         self.send_header('Content-Length', str(HOLD))
         self.end_headers()
-        for _ in range(HOLD):
-            self.wfile.write(b'x')
-            self.wfile.flush()
+        for index in range(HOLD):
+            try:
+                self.wfile.write(b'x')
+                self.wfile.flush()
+            except OSError as error:
+                self.server.record('origin write failed: %r' % error)
+                return
+            self.server.record('origin sent %d/%d' % (index + 1, HOLD))
             time.sleep(1.0)
 
     def log_message(self, *args):
@@ -95,6 +104,9 @@ def build_config(port, origin_port, max_queue):
 
 class Instance:
     def __init__(self, binary, max_queue):
+        self.begin = time.monotonic()
+        self.timeline = []
+        self.record('max_queue=%d rw=%d' % (max_queue, RW))
         self.root = tempfile.mkdtemp(prefix='kangle-queue-')
         for name in ('etc', 'ext', 'bin', 'var', 'tmp', 'log', 'www', 'www2'):
             os.makedirs(self.root + '/' + name)
@@ -105,6 +117,7 @@ class Instance:
         self.origin = http.server.ThreadingHTTPServer(('127.0.0.2', 0), SlowOrigin)
         self.origin.daemon_threads = True
         self.origin.started = threading.Event()
+        self.origin.record = self.record
         threading.Thread(target=self.origin.serve_forever, daemon=True).start()
         self.port = free_port()
         cfg = build_config(self.port, self.origin.server_port, max_queue)
@@ -114,6 +127,9 @@ class Instance:
         self.log = open(self.root + '/console.log', 'wb')
         self.proc = subprocess.Popen([self.executable, '-n', '-g'],
                                      stdout=self.log, stderr=self.log)
+
+    def record(self, message):
+        self.timeline.append('%.3fs %s' % (time.monotonic() - self.begin, message))
 
     def tail(self):
         try:
@@ -128,13 +144,17 @@ class Instance:
         status, body = None, b''
         conn = None
         try:
+            self.record('%s start' % key)
             conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
             conn.request('GET', '/index.html', headers={'Host': 'slow.test'})
             response = conn.getresponse()
-            body = response.read()
             status = response.status
-            conn.close()
+            self.record('%s status=%d expected=%s' % (key, status, response.length))
+            body = response.read()
+            self.record('%s received=%d' % (key, len(body)))
         except Exception as error:
+            self.record('%s error=%r partial=%d' %
+                        (key, error, len(getattr(error, 'partial', b''))))
             # Recorded, not swallowed: a thread that died on a non-OSError (a
             # malformed status line, say) used to leave `results` without the
             # key and show up only as a KeyError far from the real cause.
@@ -167,12 +187,17 @@ class Instance:
             time.sleep(.05)
 
     def close(self):
+        if sys.exc_info()[0] is not None:
+            # CTest retains this transcript even after the temporary installation is gone.
+            print('Queue timeline (monotonic):', *self.timeline,
+                  'Server exit: %r' % self.proc.poll(), self.tail(), sep='\n', file=sys.stderr)
         stop_server(self.proc, self.executable)
         try:
             self.log.close()
         except OSError:
             pass
         self.origin.shutdown()
+        self.origin.server_close()
         shutil.rmtree(self.root, ignore_errors=True)
 
 

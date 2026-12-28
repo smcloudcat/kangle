@@ -33,8 +33,11 @@ void KQueueMark::parse_config(const khttpd::KXmlNodeBody* xml) {
 void KQueueMark::get_display(KWStream &s)
 {
 	if (queue) {
-		s << queue->getWorkerCount() << "/" << queue->getMaxWorker() << " " << queue->getQueueSize() << "/" << queue->getMaxQueue();
-		s << " " << queue->getRef();
+		const auto state = queue->snapshot();
+		s << "worker=" << state.active << "/" << state.workers << " total=" << state.total << "/";
+		if (state.limit) s << state.limit;
+		else s << "unlimited";
+		s << " waiting=" << state.waiting << " refs=" << queue->getRef();
 	}
 }
 void KQueueMark::get_html(KWStream& s)

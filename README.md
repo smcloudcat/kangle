@@ -79,10 +79,11 @@ before configuring:
 git submodule update --init --recursive
 ```
 
-Build products are placed in the repository's `build/` directory. Check the enabled features with:
+Build products stay in the selected CMake build directory (`cmake-build/` here).
+Use separate directories for epoll and io_uring. From the build directory, check the enabled features with:
 
 ```bash
-../build/kangle -v
+./kangle -v
 ```
 
 ## Install and run

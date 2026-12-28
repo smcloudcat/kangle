@@ -64,7 +64,7 @@ foreach ($f in 'include/sqlite3.h', 'include/sqlite3ext.h', 'include/sqlite3-vcp
 
 | 项目 | 产物 |
 | --- | --- |
-| Kangle | `build/install`（安装目录，含 `bin/sqlite3.dll` 和开发头文件；脚本会顺带跑单元测试） |
+| Kangle | `build/install`（含 `bin/sqlite3.dll` 和开发头文件；脚本会运行协议、DAV、HTML 转义、配置往返、队列时限和队列生命周期六项测试，需 Python 3） |
 | kwaf / kwebp | 各自的 `build/Release/*.dll`，依赖先编好的 Kangle `build/install` |
 
 脚本默认读取 `deps` 下的依赖。可用 `-DependencyRoot` 换一套依赖，`-BuildDirectory` 换构建目录，kwaf/kwebp 的 `-KangleDirectory` 指定 Kangle 安装目录。
@@ -88,6 +88,28 @@ cmake --build build --config RelWithDebInfo --parallel 4
 构建为 `RelWithDebInfo`，启用 SSL、HTTP/2、Brotli、zstd，未启用 HTTP/3。复制到其他机器
 需安装 x64 VC++ 运行库。
 
+### 可选：打包 Vue 管理端
+
+默认安装原生管理端，无需 Node.js。要在已配置的 `build` 中另打一个 Vue 包，先安装与 `console/package.json` 匹配的 Node.js，再执行：
+
+```powershell
+npm.cmd --prefix console ci
+npm.cmd --prefix console run build-only
+cmake -S . -B build "-DKANGLE_CONSOLE_DIST=$PWD/console/dist"
+cmake --build build --config RelWithDebInfo --parallel 4
+cmake --install build --config RelWithDebInfo --prefix "$PWD/build/stage-vue"
+```
+
+构建输出在 `console/dist`，不会覆盖源码 `webadmin/`。安装时额外放入 `index.html` 和 `assets/`，保留语言文件、图标和 WHM。默认入口为 Vue，配置页可用 `/#/config/resource` 这类地址刷新。需 Python Playwright 和 Chromium 的可选浏览器测试会在临时目录运行安装副本：
+
+```powershell
+python -B -X utf8 test/console_config_integration.py build/stage-vue
+```
+
+测试包括两个真实标签页同时编辑数据交换设置：先保存的值应保留在磁盘，过期页面提示冲突并保留输入，明确放弃输入后再读回当前值。可附加 `--screenshots <目录>` 留存截图。
+
+切回原生包时运行 `cmake -S . -B build '-DKANGLE_CONSOLE_DIST:PATH='`。**两种包都应安装到全新的空目录**，`cmake --install` 不会移除上一次安装遗留的网页或测试程序。
+
 ## 4. 运行
 
 首次使用时把 `build/install/etc/config-default.xml` 复制为 `etc/config.xml`，修改管理员
@@ -95,19 +117,20 @@ cmake --build build --config RelWithDebInfo --parallel 4
 
 ## 5. 测试（可选）
 
-Go 集成测试（`-a 1` 测 HTTPS HTTP/2，`-a 3` 测 h2c；每轮使用新的 `-o` 目录）：
+旧版 Go 集成测试使用固定端口，需 Go 及对应模块依赖。用 CTest 从构建目录收集 `test_child` 等辅助程序，不再从发行包运行。发包时使用全新安装目录，覆盖安装不会自动清除旧版遗留的测试文件。
 
 ```powershell
-$bin = "$PWD/build/install/bin"
-$out = "$env:TEMP/kangle-go-test"
-go build -C test/test_framework -o $out/kangle-tests.exe ./main
-Copy-Item test/www $out/www -Recurse
-& $out/kangle-tests.exe -e $bin -o $out -m=false -a 0
+cmake -S . -B build -DBUILD_TESTING=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON
+cmake --build build --config RelWithDebInfo --parallel 4
+ctest --test-dir build -C RelWithDebInfo -R '^test_kangle_legacy_go$' --output-on-failure
 ```
 
 PHP FastCGI 与压测（需 Python 3 + `pip install h2`、OpenSSL 命令行和 php-cgi）：
 
 ```powershell
+$bin = "$PWD/build/install/bin"
+$out = "$env:TEMP/kangle-go-test"
+New-Item -ItemType Directory -Force $out | Out-Null
 go build -C test/test_framework -o $out/kangle-bench.exe ./benchmark
 $env:KANGLE_TEST_OPENSSL = 'C:/Program Files/Git/usr/bin/openssl.exe'
 python test/php_fastcgi_integration.py $bin/kangle.exe <php-cgi.exe 路径> --benchmark $out/kangle-bench.exe

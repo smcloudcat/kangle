@@ -38,8 +38,8 @@ public:
 	void free_all_cache();
 #endif
 private:
-	void swapout(KTempHttpObject *tho, KBufferFile *bf, int gc_used_msec);
-	void swapout_result(KTempHttpObject *tho,int gc_used_msec, bool result);
+	bool swapout(KTempHttpObject *tho, KBufferFile *bf, int gc_used_msec);
+	bool swapout_result(KTempHttpObject *tho,int gc_used_msec, bool result);
 	void checkList()
 	{
 		if (l_head==NULL) {

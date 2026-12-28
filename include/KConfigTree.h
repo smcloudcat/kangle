@@ -60,7 +60,9 @@ namespace kconfig {
 		Success,
 		ErrSaveFile,
 		ErrNotFound,
-		ErrUnknow
+		ErrUnknow,
+		ErrPartialSave,
+		ErrSettingsConflict
 	};
 	struct KXmlChanged
 	{
@@ -356,6 +358,9 @@ namespace kconfig {
 	KConfigResult remove(const kgl_ref_str_t& file, const kgl_ref_str_t& path, uint32_t index);
 	KConfigResult remove(const kgl_ref_str_t& path, uint32_t index);
 	KConfigResult add(const kgl_ref_str_t& path, uint32_t index, khttpd::KXmlNode* xml);
+	// Read the form and its revision, or compare and merge, under kconfig::lock().
+	KString settings_revision_locked(size_t item);
+	KConfigResult update_settings_locked(size_t item, const char* revision, const std::vector<khttpd::KSafeXmlNode>& changes);
 	KConfigResult update(const kgl_ref_str_t& path, uint32_t index, khttpd::KXmlNode* xml, KConfigEventType ev_type);
 	KConfigResult update(const kgl_ref_str_t& path, uint32_t index, const KString* text, KXmlAttribute* attribute, KConfigEventType ev_type);
 
@@ -374,7 +379,7 @@ namespace kconfig {
 	KConfigTree* remove_config_file(const kgl_ref_str_t* name);
 	bool add_config_file(const kgl_ref_str_t* name, const kgl_ref_str_t* filename, KConfigTree* tree, KConfigFileSource source);
 	bool reload_config(const kgl_ref_str_t* name, bool force);
-	void reload();
+	bool reload();
 	void init(on_begin_parse_f cb);
 	uint32_t register_qname(const char* name, size_t len, bool vary_icase = false);
 

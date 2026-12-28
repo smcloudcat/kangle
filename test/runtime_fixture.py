@@ -1,7 +1,9 @@
 """Platform helpers for isolated integration-test installations."""
 import os
+from pathlib import Path
 import shutil
 import subprocess
+import time
 
 
 def exe_name(name):
@@ -17,6 +19,21 @@ def copy_server(binary, bindir):
     shutil.copy2(binary, target)
     copy_runtime(binary, bindir)
     return target
+
+
+def wait_for_start(proc, server_log):
+    # Accept can start before the last configuration callback. Match this PID
+    # so a restart never reuses a previous process's readiness marker.
+    path = Path(server_log)
+    marker = ('Start success [pid=%d].' % proc.pid).encode('ascii')
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise AssertionError('server exited during startup: %d' % proc.returncode)
+        if path.is_file() and marker in path.read_bytes():
+            return
+        time.sleep(.05)
+    raise AssertionError('server did not report startup completion: %s' % path)
 
 
 def stop_server(proc, binary, timeout=10):

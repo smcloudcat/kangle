@@ -90,4 +90,4 @@ inline KWStream& operator<<(KWStream& s, const KHtmlAttrValue& v) {
 	s.write_all(v.data(), v.size());
 	return s;
 }
-#endif /*KHTML_ESCAPE_H_*/#endif /*KHTML_ESCAPE_H_*/
+#endif /*KHTML_ESCAPE_H_*/

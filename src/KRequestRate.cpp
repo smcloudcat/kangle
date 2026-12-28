@@ -44,7 +44,7 @@ bool krate_allow_request(const char* client_ip) {
 		return true;
 	}
 	unsigned burst = conf.req_burst > 0 ? conf.req_burst : rate;
-	int64_t now = kgl_current_msec;
+	const int64_t now = kgl_monotonic_msec();
 	/* A bucket that has been idle long enough to refill is indistinguishable
 	 * from a fresh one, so this is also the sweep threshold. */
 	int64_t idle_msec = (int64_t)((double)burst * 1000.0 / (double)rate) + 1000;

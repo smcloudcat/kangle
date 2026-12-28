@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from runtime_fixture import copy_server, stop_server
+from runtime_fixture import copy_server, stop_server, wait_for_start
 import h2.config
 import h2.connection
 import h2.events
@@ -273,7 +273,7 @@ def run(binary):
         http_origin, h2_origin = servers
         frontend, tlsport, legacyport = port(), port(), port()
         subprocess.check_call([os.environ.get('KANGLE_TEST_OPENSSL', 'openssl'), 'req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-keyout', root+'/etc/key.pem', '-out', root+'/etc/cert.pem', '-days', '2', '-subj', '/CN=localhost'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cfg = '''<config><worker_thread>2</worker_thread><timeout rw='8' connect='2'/>
+        cfg = '''<config><worker_thread>2</worker_thread><timeout rw='8' connect='2'/><log level='3'/>
 <listen ip='127.0.0.1' port='{front}h' type='http'/>
 <listen ip='127.0.0.1' port='{tls}' type='https' certificate='etc/cert.pem' certificate_key='etc/key.pem' http2='1'/>
 <listen ip='127.0.0.1' port='{legacy}' type='https' certificate='etc/cert.pem' certificate_key='etc/key.pem' protocols='TLSv1 TLSv1.1 TLSv1.2 TLSv1.3' cipher='DEFAULT:@SECLEVEL=0'/>
@@ -301,14 +301,7 @@ def run(binary):
             f.write(cfg)
         log = open(root+'/console.log', 'wb')
         proc = subprocess.Popen([executable, '-n', '-g'], stdout=log, stderr=log)
-        for _ in range(100):
-            try:
-                socket.create_connection(('127.0.0.1', frontend), timeout=.1).close()
-                break
-            except OSError:
-                time.sleep(.05)
-        else:
-            raise AssertionError('startup failed: '+root)
+        wait_for_start(proc, root+'/var/server.log')
 
         def raw(request):
             s = socket.create_connection(('127.0.0.1', frontend), timeout=5)
@@ -329,7 +322,11 @@ def run(binary):
 
         for path, body in [('trailers', b'abc'), ('empty', b'')]:
             result = raw(('GET /'+path+' HTTP/1.1\r\nHost: http.test\r\nConnection: close\r\n\r\n').encode())
-            check(result[0]==200 and result[2]==body and result[3].get(b'x-meta')==b'ok', 'HTTP/1 response '+path+' and trailer order')
+            valid = result[0]==200 and result[2]==body and result[3].get(b'x-meta')==b'ok'
+            if not valid:
+                print('Unexpected %s response: status=%d body_tail=%r trailers=%r' %
+                      (path, result[0], result[2][-300:], result[3]), file=sys.stderr, flush=True)
+            check(valid, 'HTTP/1 response '+path+' and trailer order')
         head = http.client.HTTPConnection('127.0.0.1', frontend, timeout=5)
         head.request('HEAD', '/', headers={'Host': 'http.test'})
         response = head.getresponse()

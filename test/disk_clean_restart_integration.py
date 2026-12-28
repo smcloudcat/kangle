@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-service disk cache clean shutdown and restart acceptance.
+"""Real-service disk cache clean and interrupted restart acceptance.
 
 Drives the production binary end to end:
 
@@ -7,11 +7,9 @@ Drives the production binary end to end:
   2. stop the service gracefully (shutdown_fiber),
   3. read the SQLite index directly: the clean marker must be set and every
      row must reference an existing file,
-  4. restart with the origin gone: the object must be served from disk, and the
-     index must be accepted instead of being disabled as dirty/legacy.
-
-If the producers cannot be drained the service must fall back to a dirty close,
-so this test also proves the fallback is not silently reported as clean.
+  4. restart with the origin still counting requests and verify a real disk hit,
+  5. terminate only that fixture, restart, and require origin fallback without
+     relabeling the interrupted index as clean. This does not simulate power loss.
 
 Run: python test/disk_clean_restart_integration.py /path/to/kangle[.exe]
 """
@@ -102,7 +100,11 @@ def read_clean_marker(db_path):
 
 
 def run(binary):
-    root = tempfile.mkdtemp(prefix='kangle-disk-restart-')
+    with tempfile.TemporaryDirectory(prefix='kangle-disk-restart-') as root:
+        return run_in(binary, root)
+
+
+def run_in(binary, root):
     cache_dir = os.path.join(root, 'cache')
     proc, origin = None, None
     log = None
@@ -189,7 +191,8 @@ def run(binary):
 
         # Graceful stop: shutdown_fiber drains producers, then closes cleanly.
         stop_server(proc, installed)
-        proc, log = None, log
+        log.close()
+        proc, log = None, None
         # The batched index transaction is only committed by the terminal close.
         clean_marker, rows = read_clean_marker(db_path)
         check(clean_marker == 1, 'graceful shutdown published the clean marker (clean=%r)' % clean_marker)
@@ -204,8 +207,7 @@ def run(binary):
         # served from disk, so the origin count must not move.
         with origin.lock:
             origin_count_before = origin.counts.get('/payload.bin', 0)
-        with open(os.path.join(root, 'console.log'), 'rb') as handle:
-            before = len(handle.read())
+        before = os.path.getsize(os.path.join(root, 'console.log'))
 
         proc, log = start_service(installed, front, origin_port)
         wait_ready(front, proc)
@@ -223,8 +225,27 @@ def run(binary):
             restarted_log = handle.read().decode('utf-8', 'replace')
         check('dirty, legacy or marker unavailable' not in restarted_log,
               'restart accepted the index instead of disabling it as dirty')
+        marker, saved_rows = read_clean_marker(db_path)
+        check(marker == 0 and bool(saved_rows), 'the restarted fixture claimed the existing index')
+        proc.kill()
+        proc.wait(timeout=10)
+        log.close()
+        proc, log = None, None
+        marker, interrupted_rows = read_clean_marker(db_path)
+        check(marker == 0, 'interrupted service left the index dirty')
+
+        proc, log = start_service(installed, front, origin_port)
+        wait_ready(front, proc)
+        status, headers, body = get(front, '/payload.bin')
+        with origin.lock:
+            count = origin.counts.get('/payload.bin', 0)
+        check(status == 200 and body == PAYLOAD and count == origin_count_after + 1,
+              'dirty restart refetched the correct object instead of trusting the old row')
         stop_server(proc, installed)
         proc = None
+        marker, preserved = read_clean_marker(db_path)
+        check(marker == 0 and sorted(preserved) == sorted(interrupted_rows),
+              'a later graceful stop did not republish the abandoned index as clean')
 
         if failures:
             for name in ('var/server.log', 'console.log'):
@@ -243,6 +264,7 @@ def run(binary):
                 stop_server(proc, os.path.join(root, 'bin', 'kangle.exe' if os.name == 'nt' else 'kangle'))
             except Exception:
                 proc.kill()
+                proc.wait(timeout=10)
         if log is not None:
             log.close()
 

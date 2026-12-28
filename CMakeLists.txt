@@ -120,7 +120,6 @@ endif()
 # KASYNC_INCLUDE_DIR is only set once khttpd pulls in the kasync subdirectory
 # further down, so a check_symbol_exists here could never see kasync_config.h.
 # It was also unused; KSOCKET_SSL comes from kasync_config.h directly.
-set(KANGLE_LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kasync/build")
 option(ENABLE_BROTLI "enable brotli compress support" OFF)
 option(HTTP_PROXY "build kangle as proxy server" OFF)
 option(ENABLE_DISK_CACHE "enable disk cache" ON)
@@ -205,21 +204,23 @@ set(KASYNC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kasync)
 
 #windows
 if (CMAKE_SYSTEM_NAME MATCHES "Windows")
-	set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/build)
-	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/build)
     list(APPEND KANGLE_LIBS ws2_32)
     
     INCLUDE_DIRECTORIES(${CMAKE_CURRENT_SOURCE_DIR}/thirdinclude)
 	LINK_DIRECTORIES("${CMAKE_CURRENT_SOURCE_DIR}/win32lib/${CMAKE_VS_PLATFORM_NAME}")
 
     list(APPEND KANGLE_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdinclude")
-    list(APPEND KANGLE_LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/win32lib/${CMAKE_VS_PLATFORM_NAME}")
     list(APPEND EXTWORKER_SOURCE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/KWinCgiEnv.cpp")
     list(APPEND VHS_SQLITE_SOURCE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/module/vhs_sqlite/vhs_sqlite.def")
     
 else()
-	set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/build)
-	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/build)	
+    # Keep helpers beside the server, but never share them between build trees.
+    if (NOT DEFINED CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+        set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+    if (NOT DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+        set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
    
 	if (CMAKE_SYSTEM_NAME MATCHES "Linux")
 		list(APPEND KANGLE_LIBS dl)
@@ -288,7 +289,6 @@ if (WIN32)
 endif()
 list(APPEND KANGLE_LIBS khttpd)
 target_include_directories(kangle PUBLIC ${KANGLE_INCLUDE_DIR})
-target_link_directories(kangle PUBLIC ${KANGLE_LIBS_DIR})
 if (NOT (CMAKE_SYSTEM_NAME MATCHES "Windows"))
 	target_compile_options(kangle PUBLIC -Wno-invalid-offsetof)
 endif()
@@ -314,17 +314,14 @@ if (NOT HTTP_PROXY)
     add_library(testdso MODULE ${TESTDSO_SOURCE_FILES})
 
     target_include_directories(extworker PUBLIC ${KANGLE_INCLUDE_DIR})
-    target_link_directories(extworker PUBLIC ${KANGLE_LIBS_DIR})
     target_link_libraries(extworker ${KANGLE_LIBS})
 
     set_property(TARGET vhs_sqlite PROPERTY  PREFIX "")
     target_include_directories(vhs_sqlite PUBLIC ${KANGLE_INCLUDE_DIR})
-    target_link_directories(vhs_sqlite PUBLIC ${KANGLE_LIBS_DIR})
     target_link_libraries(vhs_sqlite ${SQLITE3_LIB})
 
     set_property(TARGET testdso PROPERTY  PREFIX "")
     target_include_directories(testdso PUBLIC ${KANGLE_INCLUDE_DIR})
-    target_link_directories(testdso PUBLIC ${KANGLE_LIBS_DIR})
 
     install(TARGETS extworker vhs_sqlite
         RUNTIME DESTINATION bin 
@@ -332,10 +329,10 @@ if (NOT HTTP_PROXY)
     )
 endif()
 add_subdirectory(module/webdav)
-add_subdirectory(test/test_child)
 add_dependencies(kangle khttpd)
 include(CTest)
 if (BUILD_TESTING)
+    add_subdirectory(test/test_child)
     add_executable(gzip_decompress_regression_test test/gzip_decompress_regression.cpp src/KGzipDecompress.cpp)
     target_include_directories(gzip_decompress_regression_test PRIVATE ${KANGLE_INCLUDE_DIR})
     target_link_libraries(gzip_decompress_regression_test ${KANGLE_LIBS})
@@ -368,6 +365,10 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/manage_form_csrf_regression.py"
             "$<TARGET_FILE:kangle>" --manage-host)
     set_tests_properties(manage_host_allowlist PROPERTIES TIMEOUT 60 LABELS "integration")
+    add_test(NAME config_roundtrip
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/config_roundtrip_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(config_roundtrip PROPERTIES TIMEOUT 90 LABELS "integration;config")
     add_test(NAME connection_list_limit
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connection_list_limit_regression.py"
             "$<TARGET_FILE:kangle>")
@@ -447,6 +448,19 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/queue_budget_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(queue_budget PROPERTIES TIMEOUT 180 LABELS "integration")
+    if (NOT HTTP_PROXY)
+        set(QUEUE_TRANSPORT_CHECKS)
+        if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT LINUX_IOURING)
+            list(APPEND QUEUE_TRANSPORT_CHECKS --epoll-reset)
+        endif()
+        add_test(NAME queue_wait
+            COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/queue_wait_regression.py"
+                "$<TARGET_FILE:kangle>")
+        add_test(NAME queue_lifecycle
+            COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/queue_wait_regression.py"
+                "$<TARGET_FILE:kangle>" --lifecycle 128 ${QUEUE_TRANSPORT_CHECKS})
+        set_tests_properties(queue_wait queue_lifecycle PROPERTIES TIMEOUT 90 LABELS "integration;queue")
+    endif()
     # Only the HTTP/2 half of the body budget needs the h2 client and a TLS
     # listener; the HTTP/1 assertions use nothing beyond the standard library.
     execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c "import h2, h2.config, h2.connection, h2.events; assert tuple(int(n) for n in h2.__version__.split('.')[:2]) >= (3, 2)"
@@ -456,7 +470,8 @@ if (BUILD_TESTING)
         add_test(NAME body_budget
             COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/body_budget_regression.py"
                 "$<TARGET_FILE:kangle>")
-        set_tests_properties(body_budget PROPERTIES TIMEOUT 120 LABELS "integration")
+        set_tests_properties(body_budget PROPERTIES TIMEOUT 120 LABELS "integration"
+            ENVIRONMENT "KANGLE_TEST_OPENSSL=${KANGLE_BODY_OPENSSL}")
     else()
         message(STATUS "body_budget skipped: needs Python h2>=3.2 and the OpenSSL CLI")
     endif()
@@ -550,7 +565,18 @@ install(FILES
 install(DIRECTORY
     ${KANGLE_DIR}/webadmin/
     DESTINATION "webadmin"
+    PATTERN "index.html" EXCLUDE
+    PATTERN "assets" EXCLUDE
     )
+set(KANGLE_CONSOLE_DIST "" CACHE PATH "Optional built Vue console directory (index.html and assets)")
+if (KANGLE_CONSOLE_DIST)
+    file(GLOB KANGLE_CONSOLE_JS "${KANGLE_CONSOLE_DIST}/assets/*.js")
+    if (NOT EXISTS "${KANGLE_CONSOLE_DIST}/index.html" OR NOT KANGLE_CONSOLE_JS)
+        message(FATAL_ERROR "KANGLE_CONSOLE_DIST must contain a built index.html and assets/*.js")
+    endif()
+    install(FILES "${KANGLE_CONSOLE_DIST}/index.html" DESTINATION webadmin)
+    install(DIRECTORY "${KANGLE_CONSOLE_DIST}/assets" DESTINATION webadmin)
+endif()
 install(FILES
     ${KANGLE_DIR}/etc/config-default.xml
     DESTINATION etc)

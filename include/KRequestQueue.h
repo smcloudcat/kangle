@@ -4,58 +4,65 @@
 #include "kthread.h"
 #include "kfiber_sync.h"
 #ifdef ENABLE_REQUEST_QUEUE
+class KSink;
+struct KQueueWait;
 class KRequestQueue : public KCountableEx
 {
 public:
+	struct Snapshot {
+		int active;
+		int waiting;
+		int total;
+		int workers;
+		unsigned limit;
+	};
+	Snapshot snapshot() const
+	{
+		KLocker guard(&lock);
+		return { active, total - active, total, workers, limit };
+	}
 	unsigned getMaxWorker()
 	{
-		return max_worker;
+		return snapshot().workers;
 	}
 	unsigned getMaxQueue()
 	{
-		return max_queue;
+		return snapshot().limit;
 	}
 	unsigned getQueueSize()
 	{
-		return getBusyCount() - getWorkerCount();
+		return snapshot().waiting;
 	}
 	unsigned getWorkerCount()
 	{
-		return kfiber_mutex_get_worker(lock);
+		return snapshot().active;
 	}
 	int getBusyCount()
 	{
-		return kfiber_mutex_get_count(lock);
+		return snapshot().total;
 	}
 		
 	KRequestQueue()
 	{
-		lock = kfiber_mutex_init();
-		max_worker = 1;
-		max_queue = 0;
+		klist_init(&pending);
 	}
 	~KRequestQueue()
 	{
-		kfiber_mutex_destroy(lock);
+		assert(klist_empty(&pending));
 	}
-	void set(unsigned max_worker,unsigned max_queue)
-	{
-		this->max_worker = max_worker;
-		this->max_queue = max_queue;
-		kfiber_mutex_set_limit(lock, (int)max_worker);
-	}
-	void stop()
-	{
-		kfiber_mutex_unlock(lock);
-	}
-	bool start()
-	{
-		return kfiber_mutex_try_lock(lock, max_queue) == 0;
-	}
+	void set(unsigned max_worker, unsigned max_queue);
+	void stop();
+	enum class Admission { Ready, Busy, Expired, Disconnected };
+	Admission start(int64_t deadline, KSink* client);
 private:
-	kfiber_mutex* lock;
-	unsigned max_worker;
-	unsigned max_queue;
+	friend struct KQueueWait;
+	kfiber_waiter* admit_locked();
+	mutable KMutex lock;
+	kgl_list pending;
+	int active = 0;
+	int total = 0;
+	int workers = 1;
+	unsigned limit = 0;
 };
 #endif
 #endif

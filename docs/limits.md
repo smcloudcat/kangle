@@ -25,14 +25,14 @@
 | 并发流（HTTP/2） | 编译期常量 `KGL_HTTP_V2_DEFAULT_MAX_STREAM` | 128 | `KHttp2::state_header_block` | `RST_STREAM(REFUSED_STREAM)` | `http_protocol_integration.py` |
 | 请求体（构建上游请求时长度未知） | 根级 `<max_post_size>` | 8 MiB | FastCGI 转发前的临时文件（`new_tempfile_input_stream`） | 413 | `body_budget_regression.py` |
 | 请求体（HTTP/1，含 chunked 与带 Content-Length） | 无上限（按流式转发） | — | — | 依赖上游与 `timeout rw` | `body_budget_regression.py`（证明上限不适用于这一路） |
-| IO worker 池（`<io worker>` / `<io max>`） | 同名属性 | `2` / `0` | `kasync_worker_init`（`conf.ioWorker`） | **在本构建中无效**：该池只被创建、显示在管理页、退出时释放，**没有任何代码向它提交任务**。真正的文件 IO 走 `kasync_file_aio_worker`：16 个线程、队列无上限，都是编译期常量 | `io_budget_regression.py`（`worker=1 max=1` 下 8 路 1 MiB 并发全部完整）+ 源码核对 |
+| IO worker 池（`<io worker>` / `<io max>`） | 同名属性 | `2` / `0` | `kasync_worker_init`（`conf.ioWorker`） | 本构建未见文件 IO 向该池提交任务；实际路径取决于平台与事件后端，不能用这两个参数限制文件并发 | `io_budget_regression.py`（`worker=1 max=1` 下 8 路 1 MiB 并发全部完整）+ 源码核对 |
 | 缓冲读块大小 | `<io buffer>` | 256 KiB（向上对齐到 1024） | `HttpFiber`、`KStaticFetchObject`、`KBigObjectContext` 的缓冲读循环 | **不是上限**：只决定每次 read/write 的块大小，1 MiB 响应在 `buffer=1024` 时照样逐字节完整；走 sendfile 的路径完全不使用它。**下限 1024 字节**（对齐之后不足一个对齐单位就抬到 1024）。此前没有下限，配成 `0` 会让缓冲读第一次读到 0 字节并按 EOF 处理、TLS 静态响应中途掉线；该缺陷已在第五十三批修掉，`io_budget_regression.py` 现在要求 `buffer=0` 也能把响应体完整送出 | `io_budget_regression.py` |
 | 空闲线程保留水位 | `<min_free_thread>` | `0` | `kthread_flush`（维护循环每 6 秒调用一次） | 空闲线程数**高于**水位、且已空闲超过 60 秒的线程被回收；低于水位**不会**创建线程（线程按需创建）。与“空闲线程低于此值时补充”正好相反 | 源码核对 |
 | DNS 解析池（`<dns worker>`） | 同名属性 | `8` | `kasync_worker_init`（`conf.dnsWorker`） | **在本构建中无效**：与 `<io worker>` 同源，没有任何提交点。真正的解析走 `kaddr.c` 的 `addr_worker`：**4 线程、队列 64**，编译期常量。队列满时**不排队**——缓存刷新直接放弃（继续用旧地址），新解析立刻以失败回调（`async_addr_worker(cn, -1)`） | 源码核对 |
-| 上游请求队列 | `<per_queue max_worker max_queue>` / `<mark module="queue">` | `1` / `0` | `KRequestQueue::start` → `kfiber_mutex_try_lock` | `max_queue` 是该队列的**并发总数**（执行中 + 等待中）上限，`0` = 不限；`count >= max_queue` 时**立即** 503 “Server is busy.”，不排队。否则进入队列后**无期限地**等一个 worker 槽位，拿到槽位之后才比较耗时：超过 `<timeout rw>` 秒就丢弃并回 503 “Wait in queue time out.”——**这不是超时中断，而是事后判定**（实测 `rw=5` 下等满 10.7 秒才回 503）。`max_worker` 小于 1 会被抬到 1 | `queue_budget_regression.py` |
+| 上游请求队列 | `max_worker`、`max_queue`、`<timeout queue>` | `1` / `0` / `0` | `KRequestQueue::start`、`open_queued_fetchobj` | 在途总数（执行中 + 等待中）达到非零 `max_queue` 时立即 503。`queue` 为正值时等待到期即退出；默认等到执行名额后才按 `rw` 判断是否超时 | `queue_budget_regression.py`、`queue_wait_regression.py` |
 | 内存缓存预算 | `<cache memory>` | `1G` | `KCache::flush`（GC 线程每 5 秒调用一次，见 `garbage_c.cpp`） | **软预算**：按字节从最久未用的对象开始回收，直到总量 ≤ 该值；`refs > 1`（正在被服务的对象）会被跳过，两次 GC 之间可以超出。同一个数字还被当作**条目数上限**使用：`check_count_limit` 用 `memory / 1024` 作为最大条目数，所以把 `memory` 压到 1M 同时意味着最多 1024 个缓存对象 | 源码核对 |
-| 缓存死对象清理批量 | `MAX_CLEAN_DEAD_COUNT` | 1024（**每轮实清 1025 个**） | `KObjectList::move`（GC 线程每 5 秒一次，每个列表一轮） | 一轮最多清理 1025 个已死对象（`dead_obj_count++ > 1024` 的判据），其余的留给下一轮；`dead()` 会把死对象移到表头，所以清理总是从表头开始、遇到第一个存活对象就停。大量对象同时过期时，内存按约 **205 个/秒/列表** 释放，100k 个对象全清要 ~8 分钟 | `cache_move_regression.py`（1100 个死对象 → 一轮清 1025 个） |
-| 磁盘缓存回收 | `<cache disk>`（大小或百分比） | `0`（关闭） | `KCache::flush`（同上，每 5 秒） | 目标是 `total_disk - disk` 字节，但**同时**不小于“把该分区可用空间抬到 5%”所需的量（`get_need_free_disk_size(95)`，上限夹到 98%）。所以即使没到 `disk` 上限，磁盘用到 95% 以上也会被回收；百分比写法表示“最多占用该百分比” | 源码核对 |
+| 缓存死对象清理批量 | `MAX_CLEAN_DEAD_COUNT` | 1024 | `KObjectList::move` | 无字节回收压力时，一次最多挑选 1025 个死对象；实际移出数量还受引用和写前复核影响 | `cache_move_regression.py`（1100 个无额外引用的死对象，一轮清 1025 个） |
+| 磁盘缓存回收 | `<cache disk>`（大小或百分比） | `0`（关闭） | `KCache::flush`、`get_need_free_disk_size` | 固定大小按缓存超额与分区可用空间距 5% 的缺口取较大值；百分比是整个分区的目标使用率，不再额外套用 5% 规则 | 源码核对 |
 | 单个对象的内存缓存资格 | `<cache max_cache_size>` | `10M` | `KCacheStream`（响应存入内存缓存）、`HttpFiber`（分片缓存入口，需 `cache_part` 且有磁盘缓存） | 大于该值的对象**不进内存缓存**——有磁盘缓存就写磁盘，没有就不缓存。它**不截断响应**：`max_cache_size` 配成 1 字节时 1 MiB 文件仍然逐字节完整 | 源码核对 |
 | 管理台连接列表行数 | `max_connect_info` | `0`（不限） | `kgl_connection_iterator` / `kgl_connection_iterator2`（仅管理页） | 只决定管理页一次列出多少行连接，且只统计通过 `vh` 过滤的行。**不影响任何连接或请求的接纳**。此前判据是 `>`，会多列一行（`max+1`），第五十五批已改成 `>=` | 源码核对（改动为单行判据，管理页行为） |
 | 读写空闲超时 | `<timeout rw>` | 60 秒（下限 5 秒） | `kselector` 的 RW/connect 等待列表 | 关闭连接 | `header_read_timeout_regression.py`（头部阶段） |
@@ -54,7 +54,7 @@
 
 **头部字段数超限后的连接是可复用的（此前关于“HPACK 状态分叉”的记录已推翻）。** 超过 1024 个字段时服务端只 `RST_STREAM(PROTOCOL_ERROR)`、连接保留（见上表）。曾经记录过“此后同一条连接上再发一个同样很大的头部块会被解成错误字段名，静态资源 403”，并据此建议客户端重建连接——**这个结论是错的**。逐字段埋点（`state_process_header` 打印每个解出的 name/value）显示：被拒的那一块之后，同一条连接上下一个 1004 字段的头部块**每一个字段都正确解出**，`file`/`ext` 也正确，`RST_STREAM` 不会污染后续头部解码。当时的 403 来自另一件事：探测用的虚拟主机没有为 `.txt` 声明 mime，`find_content_type()` 返回 `NULL`，`KStaticFetchObject` 就按策略拒绝（`cann't find such content-type`）；而同一套房里的其它 `/ok.txt` 请求都命中了内存缓存，只有那一次冷取回走了 mime 查找，于是被读成了“解码错误”。现在用例显式声明 `txt` 的 mime，并**故意把 1000 字段的阈值断言放回同一条连接**，用来钉住“拒绝一个头部块不影响连接上后续的大头部块”；换成 1100 字段时该断言按预期失败。
 
-**`<io>` 里的三个属性没一个是“IO 并发上限”。** `<io worker>` 与 `<io max>` 被解析进 `conf.ioWorker`，但这个池在本构建里**从不接收任务**——它只被创建、显示在管理页（`io_worker_info` 永远是 `0/0`）、退出时释放；真正的文件异步 IO 走 `kasync_file_aio_worker`（16 线程、队列无上限，编译期常量），缓冲读走 `kasync_buffered_read_worker`（16 线程、队列无上限）。所以调大或调小 `<io worker>` 不会改变任何吞吐或排队行为，实测 `worker=1 max=1` 下 8 路 1 MiB 并发传输全部完整、没有 503。`<io buffer>` 则是**块大小**：它决定缓冲读每次 read/write 多少字节（并向上对齐到 1024），跟请求/响应能有多大无关；走 sendfile 的路径根本不用它。它**下限 1024 字节**：配成 `0` 会被抬到一个对齐单位，因此缓冲读不会第一次就读到 0 字节。加这个下限之前，`buffer=0` 会让读取循环把 0 字节当 EOF，TLS 静态响应在响应中途掉线——这不会伪装成一个短的 200，但也不会有 5xx，排查时容易误判成网络问题。
+**`<io>` 里的三个属性都不是文件 IO 并发上限。** `worker` 和 `max` 配置的是 `conf.ioWorker`，本构建里未见文件 IO 向它提交任务。kasync 根据平台和事件后端选择读写路径，例如 Linux epoll 可走 NOWAIT、缓冲读 worker 或 `aio_submit`，不能统一按固定 16 线程估算。实测 `worker=1 max=1` 下 8 路 1 MiB 并发传输均完整。`buffer` 是缓冲读的**块大小**，默认 `256K`，向上对齐到 1024 字节，设为 `0` 也至少分配 1024 字节。它不限制响应总量，也不适用于 sendfile。
 
 **`<dns worker>` 是同一个故事的第二个副本。** `conf.dnsWorker` 也只被创建、显示、释放；真正的解析池在 `kaddr.c` 里，4 线程、队列上限 64，都是编译期常量。更要紧的是队列满时的行为：解析请求走 `kasync_worker_try_start`，失败就**不再排队**，直接以“无地址”回调（DNS 立即失败）；缓存刷新那条路径失败则悄悄跳过本次刷新，继续用旧地址。也就是说超过 64 个并发冷解析会立刻失败，而不是等——这一条比“线程数不可调”更值得运维知道。
 
@@ -62,17 +62,36 @@
 
 **`max_keep_alive` 是在 accept 时一次性判定的。** 计数用当时的活动连接总数：已经达到 `max_keep_alive` 时新接受的连接被标记为不可复用，响应带 `Connection: close` 并在响应体写完后关闭；已经服务中的连接不会被追溯标记。因此它不是“最多保留 N 条空闲连接”，也不会主动踢掉空闲连接——那件事由空闲回收（`connect.max` 触发）负责。
 
-**上游队列的“等待超时”是事后判定，不是中断。** 进入队列前先比 `max_queue`：`count >= max_queue` 就**立刻**回 503 “Server is busy.”，连等都不等。没满则 `count++` 并把 fiber 挂到 worker 槽位的等待队列上，**这一步没有期限**；等到槽位之后 `HttpFiber` 才用 `kgl_current_msec - begin_lock_time` 和 `conf.time_out` 比较，超了就丢弃并回 503 “Wait in queue time out.”。所以一条请求可以等很久、然后在轮到自己时才被告知“排队超时”——实测 `<timeout rw>5</timeout>`、`max_worker=1 max_queue=2`，占住 worker 的请求跑了 11 秒，排队的那条在 **10.7 秒**才收到 503，而不是第 5 秒。`max_queue` 的语义也因此值得注意：它是**并发总数**（执行中 + 等待中），不是“等待队列长度”；`0` 才是不限。
+**上游队列先检查容量，再决定等待方式。** 队列启用后 `max_worker` 最小为 1。`max_queue` 是在途总数上限，`0` 表示不限。比如 `max_worker=1 max_queue=2` 允许一条执行、一条等待，第三条立刻收到 503 “Server is busy.”。WHM `stat_vh` 的 `worker`、`queue` 仍分别表示执行数、等待数；同时返回 `queue_total`（两者之和）、`max_worker` 和 `max_queue`。执行和等待计数从同一次队列快照读取。
+
+- 省略 `timeout@queue` 或设为 `0`：按原 FIFO 等待，取得名额后才检查单调时钟记录的等待耗时是否**超过** `rw`。实测 `rw=5` 时，前一条占用约 11 秒，后一条也要接近 11 秒才收到 503。
+- 配置正值，如 `<timeout rw='60' connect='10' queue='5'/>`：入队时确定独立截止时间，修改 `queue` 不重算已有等待。selector 用单调时钟检查期限，仍在等待的请求到期后退出并释放容量。若释放名额或增加 worker 先接手了请求，恢复执行时仍会检查期限。超时返回 503 “Wait in queue time out.”，不访问上游。
+
+时限只约束排队阶段，不能限制执行时间或保证响应精确到秒。等待项从 FIFO 摘除时无需在队列锁内逐个查找。每个 selector 按截止时间跟踪定时请求，只有成功摘除的一方可以唤醒等待者。长队列仍应先限定在途总量，再验证高峰表现。
+
+`<read_hup>1</read_hup>` 为可选的连接挂断监测，默认关闭。仅对于入队时启用此项且 `timeout@queue` 为正的 HTTP/1 请求，selector 约每 250 毫秒分批检查一次套接字错误，交接名额时再检查一次。发现 `POLLERR`（例如已收到 TCP RST）就撤销等待，不读走请求数据，不再回源。每批最多 128 个描述符，完整检查的开销仍随等待数增长。该检查不作用于 HTTP/2 或 HTTP/3 的共享套接字，无法保证及时发现网络中断、所有断连或最后一次检查后的重置。
+
+客户端只关闭写方向（FIN）不代表不再接收响应，队列保留其位置。Linux epoll 对明文 HTTP 入口的单独 `EPOLLRDHUP` 只标记读端结束，仍允许写响应；`EPOLLERR` 和 `EPOLLHUP` 仍走原错误处理。此次调整不改变上游连接池、TLS、TCP 转发或其他后端的半关闭处理。
+
+运行 `python test/queue_wait_regression.py <kangle路径> --lifecycle 128` 可验证集中到期、队中重置、HTTP/1 半关闭与旧策略对照、带等待者停服。无队列的半关闭对照在请求发出后及等待上游时分别发送 FIN，要求 HTTP 200 且 256 KiB 响应逐字节相同。epoll 构建加 `--epoll-reset` 另验收回源期间的 RST。进程正常退出不代表每个等待者都收到了响应。
 
 **`<cache memory>` 是软预算，而且一个数字管两件事。** 它由 GC 线程每 5 秒用一次 `KCache::flush` 执行：按字节从最久未用的对象开始回收，直到总量不超过该值；`refs > 1`（正在被服务的对象）会被跳过，因此两次 GC 之间可以超出，突发流量下内存峰值会高于配置值。更意外的是同一个数字还被当成**条目数上限**：`check_count_limit` 取 `memory / 1024` 作为最大缓存条目数。把 `memory` 调到 `1M` 想“只缓存 1 MB”时，实际同时把条目数压到了 1024 条——对大量小对象的站点，先撞到的往往是条目数而不是字节数。
 
 **`<cache max_cache_size>` 是内存缓存的入场券，不是响应大小限制。** 大于它的对象不进内存缓存（有磁盘缓存就写磁盘，否则直接不缓存），但响应本身不会因此被截断：配成 1 字节时 1 MiB 文件照样逐字节完整。这也是 `docs/config.md` 里“超过后转入分片缓存”的真实条件——既要 `cache_part=1`，也要有磁盘缓存。
 
-**过期对象的回收是分批的，一批就是 1025 个。** `KObjectList::move` 在“没有超出预算、只是清理死对象”那条路径上有个硬上限：`if (dead_obj_count++ > MAX_CLEAN_DEAD_COUNT) break;`，`MAX_CLEAN_DEAD_COUNT` 是 1024，判据写在自增之后，所以**一轮实际清 1025 个**（`cache_move_regression.py` 用 1100 个死对象钉住了这个数：一轮清 1025、剩下 75 个）。`dead()` 会把死对象挪到表头，清理从表头开始、遇到第一个存活对象即停，所以不用遍历整条链。GC 每 5 秒跑一轮，等于**每个列表约 205 个/秒**：十万个对象同时过期，内存要八分钟才还回去，中间 `memory` 预算是超的——这不是泄漏，是节奏。
+**过期对象分批处理。** 在不需要继续回收字节时，`KObjectList::move` 用 `dead_obj_count++ > MAX_CLEAN_DEAD_COUNT` 判断是否停止。常量是 1024，后置自增使该分支一次最多选中 1025 个死对象。`cache_move_regression.py` 的 1100 个死对象中，首轮移出 1025 个，剩 75 个。扫描时仍被引用、写前复核时重新被使用的对象会跳过；有字节压力时又可能选中更多对象。因此不能按固定对象数推算每秒释放量。
 
-**磁盘缓存回收有两个目标，取更狠的那个。** `kill_disk_size = total_disk - disk`，但随后与 `get_need_free_disk_size(95)` 取较大值——后者是“把该分区可用空间抬到 5%”所需的字节数。所以即使 `disk` 还没写满，只要分区用到 95% 以上就会开始回收；反过来，`disk` 设得很小也不会把分区清到 5% 以上空。`disk` 写成百分比时（`disk_cache_is_radio`）目标变成“最多占用该百分比”，同样受 98% 的硬夹取。
+**磁盘缓存的两种写法含义不同。** 固定大小时，回收目标为 `max(0, 缓存字节数 - 配置上限, 分区总量 × 5% - 分区可用量)`。百分比 `P%` 则直接按分区使用率计算：`P` 在计算时限制到 1 至 98，目标可用量是 `分区总量 × (100 - P) / 100`，只回收正缺口，不叠加前一条的 5% 规则。例如 `10%` 要将整个分区的可用量提高到 90%，不是给 Kangle 分配 10% 的缓存空间。其他进程的占用可能使目标无法实现。
 
-**空闲连接回收先清当前线程，跨 selector 清理是异步的。** `kselector_manager_close_idle` 先清当前 selector 的空闲连接；本线程没有可清的就向其他 selector 投递事件，并且**每 100 ms 最多投一次**，然后返回 0。返回 0 时 `kgl_on_new_connection` 把本次 accept 判成 `kgl_connection_too_many`；即使本地回收返回正数，也要重新加锁检查实际连接计数，清理尚未释放名额时仍拒绝。因此不能承诺触发回收的首个连接一定被服务，客户端可能要在名额释放后重试。另外每个 selector 有一次“扫了没清到东西就 100 ms 内不再扫”的门（`KSELECTOR_IDLE_RESCAN_MSEC`），用来跳过还没挂读、不在 RW 列表里的空闲连接。
+**如何读回收日志：**
+
+- 调试日志 `cache flush`：`memory_target_bytes`、`disk_target_bytes` 是本轮的字节目标；`memory_processed`、`disk_processed` 是进入对应处理步骤的对象数，不是删除数。
+- 调试日志 `cache move list`：`scanned` 是扫描数，`referenced` 是因额外引用跳过的数量，`selected` 是入批数，`recheck_skipped` 是写前复核跳过数。`moved` 只统计实际离开原列表的对象，含内存转磁盘；`moved_estimate_bytes` 累加这些对象入批时的 `decSize`，不代表 RSS 降幅、磁盘物理释放量或实际写入量。
+- `scan_lock_wait_ms` 是取得扫描锁前的等待耗时，`elapsed_ms` 是相应批次的总耗时，均按单调时钟计。`cache count limit` 的 `target`、`visited`、`remaining` 是条目数目标、遍历数和剩余目标；不能把遍历数当作成功移除数。
+
+**监听资源不足与连接数上限不同。** Linux epoll 和 io_uring 在 `accept` 遇到 `EMFILE` 或 `ENFILE` 时，先请求回收空闲连接，再等待 100 ms 重试；`ENOBUFS` 和 `ENOMEM` 只退避，不主动回收描述符。已关闭的监听不会因定时器重新启动。`idle_reclaim_regression.py` 在独立子进程中将 `RLIMIT_NOFILE` 限到 128，要求看到 `EMFILE` 日志、旧连接释放和 5 秒内新请求成功。这不保证在没有空闲连接或资源长期不足时也能恢复。
+
+**空闲连接回收先清当前线程，跨 selector 清理是异步的。** `kselector_manager_close_idle` 先清当前 selector 的空闲连接；本线程没有可清的就向其他 selector 投递事件，并且**每 100 ms 最多投一次**，然后返回 0。达到 `connect.max` 时，返回 0 会让 `kgl_on_new_connection` 把本次 accept 判成 `kgl_connection_too_many`；即使本地回收返回正数，也要重新加锁检查实际连接计数，清理尚未释放名额时仍拒绝。因此不能承诺触发回收的首个连接一定被服务，客户端可能要在名额释放后重试。另外每个 selector 有一次“扫了没清到东西就 100 ms 内不再扫”的门（`KSELECTOR_IDLE_RESCAN_MSEC`），用来跳过还没挂读、不在 RW 列表里的空闲连接。
 
 `idle_reclaim_regression.py` 覆盖单 selector FD 紧张、单 selector `max=20`，以及 **4 selector `max=20` 和 `max=0` 对照**。连接上限场景先完整建立 20 条 keep-alive，并在探测前逐条确认仍存活；要求 `connect max [20] reached` 日志、至少一条旧连接被关闭、5 秒内重试得到完整 200（远小于 `rw=30`），不能仅凭 200 判定饱和。多 selector 场景还核对实际启动了 4 个 selector；无限制对照要求首次就服务、旧连接零关闭且无饱和日志。Linux 实测有上限时 2 次尝试、约 0.20 秒恢复，无上限时 1 次尝试直接服务；把填充数降成 19 的负向变体会因“没有 idle 被关闭”而失败。**范围限制**：黑盒测试不控制连接被分配到哪个 selector，不能证明每次都命中远端事件分支，也不证明并发 accept 下从未瞬时超限；这些分支与计数判定另作源码核对。
 
@@ -84,7 +103,9 @@
 
 **`<timeout connect>` 曾经在 Linux 上被乘了三倍，而且有两种写法根本无效。** 三倍的原因不在计时器：`getaddrinfo` 的 hints 只设了 `ai_family`/`ai_flags`，没设 `ai_socktype`，glibc 于是为同一个地址返回 **STREAM、DGRAM、RAW 三条记录**（Windows 的 CRT 只返回一条 `type=0`）。`KSockPoolHelper::get_upstream` 按 `ai_next` 逐条 `kfiber_net_connect`，而 `ksocket_half_connect` 里的 `socket()` 恒用 `SOCK_STREAM`，所以三条记录其实是同一个 TCP 地址拨了三次，每次都要等满超时。修法是三处 hints 都补 `ai_socktype = SOCK_STREAM`（`kfiber.c` 的数字地址快速路径、`kaddr.c` 的解析线程、`ksocket.c` 的 `ksocket_getaddr`）。同一批还修了解析层两个不生效的写法：`<timeout connect='3'/>` 的 `connect` 属性**只在同时写了 `rw` 时才被读取**（单独写会静默退回 `rw`，而空的 `<timeout>` 文本又让 `rw` 落到下限 5 秒，实测 5.01 s 而不是 3 s）；独立的 `<connect_timeout>` 标签只改了配置变量、从没调用 `selector_manager_set_timeout`，等于完全无效。连接超时回归每次先运行 6 组无网络装置自检（正常、提前失败后重试、四次提前失败耗尽、超过上界、错误 HTTP 状态、就绪失败），验证真实 `run_case` 分支及退出清理。真实网络四次均提前返回仍为测试失败，不静默跳过。每次代理请求的客户端 socket 超时设为当前预期上界再加 2 秒，而非通用 120 秒；这不是整个脚本的绝对 wall-clock 上界，CTest 外层超时仍负责兜底。`Instance.close` 在停止进程抛错时也会关闭日志并尝试删除临时目录。
 
-启动时混用新旧超时标签的优先级不能按 XML 行序判断：`connect=2` 与旧 `<connect_timeout>5</connect_timeout>` 共存时，两种顺序均实测为 5 秒。重复 `<timeout>` 的客户端 rw 首 body 行为也有独立观测；这不证明后续 body 的 connect 生效，更不代表热更新契约。失败诊断同时记录 realtime 与 monotonic 耗时：selector 当前使用 `gettimeofday` 墙钟，而测试使用单调时钟；在 WSL 一次临时埋点中，rw=8 的墙钟经过 8.036 秒、单调时钟仅经过 5.106 秒，且入队缓存值与直接读取墙钟一致。该次提前断连不能归因于重复节点重置 rw 或缓存时间陈旧；不据此宣称所有提前断连均同因，也未改变产品时基。断言仍失败、不按环境自动跳过或放宽。详见 `config.md`，建议只用一个现代属性格式节点。
+启动时混用新旧超时标签的优先级不能按 XML 行序判断：`connect=2` 与旧 `<connect_timeout>5</connect_timeout>` 共存时，两种顺序均实测为 5 秒。重复 `<timeout>` 的客户端 rw 首 body 行为也有独立观测；这不证明后续 body 的 connect 生效，更不代表热更新契约。详见 `config.md`，建议只用一个现代属性格式节点。
+
+**修复前的时钟记录**：旧 selector 用 `gettimeofday` 墙钟计算连接和读写超时。一次 WSL 诊断中，`rw=8` 时墙钟经过 8.036 秒，单调时钟仅经过 5.106 秒，入队时缓存值与直接读取墙钟一致。不能把这次提前断连归因于重复节点或缓存时间陈旧，也不能据此解释其他断连。当前计时范围见下方 `socket_clock_regression` 说明。
 
 独立属性与旧标签均已在 `connect_timeout_regression.py` 中覆盖；旧标签分别放在 `<timeout rw='8'/>` 前后及旧文本格式之后，期望均为 3 秒。另测显式 `connect=0` 回退至 8 秒、`connect=1` 抬到 2 秒。脚本共 11 组代理配置，正常路径 33 项断言，另有重复节点 rw 的 3 项检查；网络提前拒绝导致重试时断言数会增加。
 
@@ -117,7 +138,8 @@ python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是�
 python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与字段数（HTTP/1）
 python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
 python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
-python3 test/queue_budget_regression.py build/kangle       # 队列满立即 503，排队“超时”是事后判定（约 35 秒）
+python3 test/queue_budget_regression.py build/kangle       # 兼容模式：队满立即 503，取得名额后判定 rw
+python3 test/queue_wait_regression.py build/kangle         # 独立时限、容量归还、热更新、扩容和交接竞态
 python3 test/connect_timeout_regression.py build/kangle     # 9 组现代/旧格式、标签顺序、零值回退与下限（约 45–60 秒）
 python3 test/cache_move_regression.py                       # 死对象清理批量（一轮 1025 个）与 move 的并发门（需 g++）
 ctest -R '^socket_clock_regression$' --output-on-failure    # 连接/读写超时不随墙钟跳变（Linux，子进程注入，约 20 秒）
@@ -125,7 +147,7 @@ ctest -R '^socket_clock_regression$' --output-on-failure    # 连接/读写超�
 
 `socket_clock_regression` 不修改主机时间：脚本现场用当前工作树编译 `kasync/src/kselector.c`，仅对测试子进程 `LD_PRELOAD` 注入 `gettimeofday` 偏移，用独立单调时钟计时。无跳变、前跳 30 秒、后跳 30 秒各跑读写超时、`tmo_left` 重置、读超时回调、READY 重挂四组。旧实现（`97e6a54`）在前跳场景会约 100 ms 就关闭，是该测试的敏感性对照；`--selector-source` 只用于复现这份历史对照，验收与 CI 均不传。
 
-连接与读写的超时截止时间改用了单调时钟（POSIX `CLOCK_MONOTONIC`、Windows 性能计数器、Darwin `mach_absolute_time`），因此 NTP 校时或虚拟机时间前跳不会让连接提前超时，后跳也不需要再“补回”活动时间。**其余依赖墙钟的部分没有一起改**：HTTP `Date`／日志、`<timeout>` 之外的 block timer（定时回调按墙钟排序并随后跳校正）、HTTP/2 的流活动时间、`ksync.h` 条件变量截止时间，以及空闲连接回收的节流判断仍用墙钟；单独一次大幅前跳仍可能影响这些路径。另需注意 `active_msec` 的语义已从墙钟毫秒变为单调毫秒，直接包含内部头文件并自行入队的旧二进制扩展必须随宿主重编译；正式 KSAPI 插件使用不透明句柄，通常不触及该字段，但本轮没有专门做旧插件二进制回归。
+连接与读写的超时截止时间改用了单调时钟（POSIX `CLOCK_MONOTONIC`、Windows 性能计数器、Darwin `mach_absolute_time`）。请求排队、按 IP 限速的令牌补充和缓存回收批次的耗时也使用单调时钟，后三者不在上述 socket 跳时测试的覆盖范围内。**没有整体替换墙钟**：HTTP `Date` 和日志、block timer、HTTP/2 流活动时间、`ksync.h` 条件变量截止时间、GC 主循环调度和空闲连接回收的节流判断仍使用墙钟。`active_msec` 的语义已从墙钟毫秒变为单调毫秒，直接包含内部头文件并自行入队的旧二进制扩展必须随宿主重编译；正式 KSAPI 插件使用不透明句柄，通常不触及该字段，但本轮没有专门做旧插件二进制回归。
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
 

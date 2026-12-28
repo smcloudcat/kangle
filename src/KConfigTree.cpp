@@ -1,4 +1,5 @@
 #include <string.h>
+#include <algorithm>
 #include "KConfigTree.h"
 #include "kmalloc.h"
 #include "KConfig.h"
@@ -15,6 +16,7 @@
 #include "KFiberLocker.h"
 #include "KXmlException.h"
 #include "KBootstrapCredentials.h"
+#include "KSettingsJournal.h"
 #include "KPasswordHash.h"
 #include <errno.h>
 #include <ctype.h>
@@ -22,6 +24,8 @@
 namespace kconfig {
 	bool is_first_config = true;
 	bool need_reboot_flag = false;
+	static bool settings_recovery_pending = false;
+	static uint64_t settings_versions[5] = {};
 
 	kgl_ref_str_t default_file_name{ _KS("default"),1 };
 	static KConfigTree events(nullptr, _KS("config"));
@@ -128,12 +132,16 @@ namespace kconfig {
 		KFileModified get_last_modified(KConfigFile* file) override {
 			return file->get_filename()->data;
 		}
-		bool save(KConfigFile* f, khttpd::KXmlNode* nodes) override {
+		static KString temp_name(KConfigFile* f) {
 			KString tmpfile = f->get_filename()->data;
 			tmpfile += KString(_KS(".tmp"));
+			return tmpfile;
+		}
+		static bool stage(KConfigFile* f, const char* bytes, int size) {
+			auto tmpfile = temp_name(f);
 			/* A vhost access file sits in the site's own directory. Never
 			 * write through whatever the site user left at the temp name. */
-			unlink(tmpfile.c_str());
+			if (unlink(tmpfile.c_str()) != 0 && errno != ENOENT) return false;
 			// Default config contains administrator credentials. Pre-create with
 			// private permissions; opening an existing file preserves its ACL/mode.
 			if (f->is_default() && !kbootstrap::private_create(tmpfile.c_str(), "")) {
@@ -141,41 +149,46 @@ namespace kconfig {
 			}
 			auto fp = kfiber_file_open(tmpfile.c_str(), fileWrite, KFILE_NOFOLLOW);
 			if (!fp) {
+				if (f->is_default()) unlink(tmpfile.c_str());
 				return false;
 			}
 			KAsyncFileStream file(fp);
-			if (!f->is_default()) {
-				file << "<!--#start " << f->get_index() << " -->\n";
-			}
-			KGL_RESULT result = KGL_OK;
-			if (nodes) {
-				result = nodes->write(&file);
-			}
-			if (result == KGL_OK) {
-				file.write_all(_KS("\n"));
-				result = file.write_all(CONFIG_FILE_SIGN);
-			}
-			result = file.write_end(result);
-			if (result != KGL_OK) {
+			if (file.write_end(file.write_all(bytes, size)) != KGL_OK) {
 				unlink(tmpfile.c_str());
 				return false;
 			}
+			return true;
+		}
+		static bool stage(KConfigFile* f, khttpd::KXmlNode* nodes, KSettingsJournal::Entry* entry = nullptr) {
+			KStringBuf xml(2048);
+			if (!f->is_default()) xml << "<!--#start " << f->get_index() << " -->\n";
+			if (nodes && nodes->write(&xml) != KGL_OK) return false;
+			xml << "\n" CONFIG_FILE_SIGN;
+			if (xml.size() > max_file_size) return false;
+			if (entry && !entry->capture(f, {xml.buf(), (size_t)xml.size()})) return false;
+			return stage(f, xml.buf(), xml.size());
+		}
+		static bool publish(KConfigFile* f) {
+			auto tmpfile = temp_name(f);
 			auto filename = f->get_filename();
 			KString default_file;
 			if (f->is_default()) {
 				default_file = get_default_config_filename();
 				filename = default_file.data();
 			}
-			if (0 != unlink(filename->data) && errno != ENOENT) {
+#ifdef _WIN32
+			if (!MoveFileExA(tmpfile.c_str(), filename->data, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+#else
+			if (rename(tmpfile.c_str(), filename->data) != 0) {
+#endif
 				unlink(tmpfile.c_str());
 				return false;
 			}
-			if (0 != rename(tmpfile.c_str(), filename->data)) {
-				return false;
-			}
-			//update last_modified
 			f->set_last_modified(filename->data);
 			return true;
+		}
+		bool save(KConfigFile* f, khttpd::KXmlNode* nodes) override {
+			return stage(f, nodes) && publish(f);
 		}
 	};
 	struct kgl_ext_config_context
@@ -294,13 +307,79 @@ namespace kconfig {
 	}
 	class KSystemConfigFileDriver : public KDefaultConfigFileDriver
 	{
+		static void scan_extensions(KConfigFileScanInfo* info) {
+			kgl_ext_config_context ctx;
+			ctx.info = info;
+			ctx.prefix = "ext";
+#ifdef KANGLE_EXT_DIR
+			ctx.dir = KANGLE_EXT_DIR;
+#else
+			ctx.dir = conf.path + "/ext";
+#endif
+			list_dir(ctx.dir.c_str(), handle_ext_config_dir, (void*)&ctx);
+			ctx.dir = conf.path + "etc/vh.d/";
+			ctx.prefix = "vh_d";
+			list_dir(ctx.dir.c_str(), handle_ext_config_dir, (void*)&ctx);
+		}
+		static bool recover_settings() {
+			auto config = get_default_config_filename();
+			KSettingsJournal journal(config.c_str());
+			if (!journal.load()) return false;
+			if (journal.entries.empty()) return true;
+			// Only the normal scanner resolves filenames. A journal contains
+			// logical source names, never filesystem paths to open or replace.
+			struct Targets : KConfigFileScanInfo {
+				std::map<std::string, KSafeConfigFile> files;
+				void new_file(const kgl_ref_str_t* name, const kgl_ref_str_t* filename,
+					const KFileModified&, bool is_default) override {
+					if (filename->len < 5 || memcmp(filename->data + filename->len - 4, _KS(".xml"))) return;
+					auto it = files.find(std::string(name->data, name->len));
+					if (it == files.end()) return;
+					it->second.reset(new KConfigFile(&events, name, filename, KConfigFileSource::System));
+					if (is_default) it->second->set_default_config();
+				}
+			} targets;
+			for (const auto& entry : journal.entries) targets.files.try_emplace(entry.name);
+			targets.new_file(&default_file_name, config.data(), KFileModified(), true);
+			scan_extensions(&targets);
+			// Validate the whole set before restoring anything. A second restart
+			// after an interrupted rollback must also accept already restored files.
+			std::vector<KConfigFile*> restore;
+			for (const auto& entry : journal.entries) {
+				auto f = targets.files.at(entry.name).get();
+				std::string current;
+				if (!f || !kbootstrap::read_file(f->get_filename()->data, current, max_file_size)) return false;
+				if (current == entry.original) {
+					restore.push_back(nullptr);
+				} else {
+					if (!entry.matches_update(current)) return false;
+					restore.push_back(f);
+				}
+			}
+			for (size_t i = restore.size(); i-- > 0;) {
+				auto& entry = journal.entries[i];
+				if (auto f = restore[i]) {
+					if (!stage(f, entry.original.data(), (int)entry.original.size()) || !publish(f)) return false;
+				} else {
+					unlink(temp_name(targets.files.at(entry.name).get()).c_str());
+				}
+			}
+			if (!journal.finish()) return false;
+			klog(KLOG_WARNING, "recovered interrupted settings save before configuration load\n");
+			return true;
+		}
 	public:
+		bool enable_save() override {
+			return !settings_recovery_pending;
+		}
 		bool enable_scan() override {
 			return true;
 		};
 		void scan(KConfigFileScanInfo* info) override {
-			kgl_ext_config_context ctx;
-			ctx.info = info;
+			if (is_first_config && !recover_settings()) {
+				klog(KLOG_ERR, "cannot recover settings; preserve config.xml.settings-txn and check configuration files before restart\n");
+				exit(EXIT_FAILURE);
+			}
 #ifdef KANGLE_ETC_DIR
 			KString config_dir = KANGLE_ETC_DIR;
 #else
@@ -322,16 +401,7 @@ namespace kconfig {
 			KStringBuf default_name;
 			default_name << default_file_name;
 			load_config_file(default_name.str(), &file, info, true);
-			ctx.prefix = "ext";
-#ifdef KANGLE_EXT_DIR
-			ctx.dir = KANGLE_EXT_DIR;
-#else
-			ctx.dir = conf.path + "/ext";
-#endif		
-			list_dir(ctx.dir.c_str(), handle_ext_config_dir, (void*)&ctx);
-			ctx.dir = conf.path + "etc/vh.d/";
-			ctx.prefix = "vh_d";
-			list_dir(ctx.dir.c_str(), handle_ext_config_dir, (void*)&ctx);
+			scan_extensions(info);
 		}
 	};
 	class KVhAccessConfigFileDriver : public KDefaultConfigFileDriver
@@ -797,6 +867,18 @@ namespace kconfig {
 		return ret;
 	}
 
+	// Watch tree changes, not just form submissions: reloads and older clients
+	// must invalidate a snapshot too. Unrelated pages keep their own versions.
+	static void settings_changed(const khttpd::KXmlNode* xml) {
+		if (xml->is_tag(_KS("timeout")) || xml->is_tag(_KS("connect_timeout")) || xml->is_tag(_KS("worker_thread"))) {
+			++settings_versions[0];
+		} else if (xml->is_tag(_KS("connect")) || xml->is_tag(_KS("dns")) || xml->is_tag(_KS("fiber")) ||
+			xml->is_tag(_KS("min_free_thread")) || xml->is_tag(_KS("process_cpu_usage"))) {
+			++settings_versions[3];
+		} else if (xml->is_tag(_KS("io")) || xml->is_tag(_KS("max_post_size")) || xml->is_tag(_KS("upstream_sign"))) {
+			++settings_versions[4];
+		}
+	}
 	bool KConfigTree::notice(KConfigTree* ev_tree, KConfigFile* file, khttpd::KXmlNode* xml, KConfigEventType ev_type, kgl_config_diff* diff) {
 		assert(xml);
 		KConfigEventNode* file_node;
@@ -808,6 +890,7 @@ namespace kconfig {
 		ev.type = ev_type;
 
 		if (ev_type != EvNone) {
+			if (parent == &events) settings_changed(xml);
 			klog(KLOG_DEBUG, "config event %s%s%s [%d] ev_tree=[%p] xml=[%p]\n",
 				xml->key.tag->data,
 				xml->key.vary ? "@" : "",
@@ -1338,6 +1421,7 @@ namespace kconfig {
 
 	bool reload_config(const kgl_ref_str_t* name, bool force) {
 		auto locker = lock();
+		if (settings_recovery_pending) return false;
 		auto it = config_files.find(name);
 		if (!it) {
 			KFileName filename;
@@ -1364,8 +1448,12 @@ namespace kconfig {
 		}
 		return true;
 	}
-	void reload() {
+	bool reload() {
 		auto locker = lock();
+		if (settings_recovery_pending) {
+			klog(KLOG_ERR, "settings recovery pending; refusing reload until restart\n");
+			return false;
+		}
 		kgl_ext_config_context ctx;
 		KConfigScanInfoProvider provider;
 		bool scanned[static_cast<int>(KConfigFileSource::Size)] = { false };
@@ -1440,6 +1528,7 @@ namespace kconfig {
 			events.check_at_once();
 			is_first_config = false;
 		}
+		return true;
 	}
 
 	khttpd::KXmlNode* find_child(const khttpd::KXmlNode* node, uint32_t name_id, const char* vary, size_t len) {
@@ -1691,6 +1780,104 @@ namespace kconfig {
 			return KConfigResult::ErrSaveFile;
 		}
 		return KConfigResult::Success;
+	}
+	KString settings_revision_locked(size_t item) {
+		ASSERT_CONFIG_IS_LOCKED();
+		if (item != 0 && item != 3 && item != 4) return {};
+		KStringBuf revision;
+		revision << kgl_program_start_sec << ":" << (int)getpid() << ":" << item << ":" << settings_versions[item];
+		return revision.str();
+	}
+	KConfigResult update_settings_locked(size_t item, const char* revision, const std::vector<khttpd::KSafeXmlNode>& changes) {
+		ASSERT_CONFIG_IS_LOCKED();
+		if (settings_recovery_pending) return KConfigResult::ErrPartialSave;
+		if (revision && settings_revision_locked(item) != revision) return KConfigResult::ErrSettingsConflict;
+		using Driver = KDefaultConfigFileDriver;
+		struct SettingsFile {
+			KConfigFile* file;
+			khttpd::KSafeXmlNode updated;
+			bool changed = false;
+			bool staged = false;
+			void apply() {
+				file->update(std::move(updated));
+				file->set_last_modified(file->get_source_driver()->get_last_modified(file));
+			}
+		};
+		std::vector<SettingsFile> files;
+		for (const auto& change : changes) {
+			const auto& tag = *change->key.tag;
+			auto tree = kconfig::find(tag.data, tag.len);
+			auto file = tree && tree->node ? tree->node->file : nullptr;
+			if (!file) file = find_file(default_file_name);
+			if (!file) return KConfigResult::ErrNotFound;
+			if (file->get_source() != KConfigFileSource::System || !file->get_source_driver()->enable_save()) {
+				return KConfigResult::ErrSaveFile;
+			}
+			auto work = std::find_if(files.begin(), files.end(), [file](const SettingsFile& item) { return item.file == file; });
+			if (work == files.end()) {
+				files.push_back({ file, file->clone_nodes() });
+				work = files.end() - 1;
+				if (!work->updated) return KConfigResult::ErrNotFound;
+			}
+			auto root = work->updated->get_first();
+			auto existing = root->find_child(&change->key);
+			if (!existing) {
+				root->add(change.get(), 0);
+				work->changed = true;
+				continue;
+			}
+			// Text is an attribute too. Mutate only the submitted keys on the clone.
+			auto& attrs = existing->get_first()->attributes;
+			for (auto& field : change->attributes()) {
+				auto it = attrs.find(field.first);
+				if (it != attrs.end() && it->second == field.second) continue;
+				attrs.insert_or_assign(field.first, field.second);
+				work->changed = true;
+			}
+		}
+		files.erase(std::remove_if(files.begin(), files.end(), [](const SettingsFile& f) { return !f.changed; }), files.end());
+		if (files.empty()) return KConfigResult::Success;
+		for (const auto& work : files) {
+			if (work.file->get_source_driver()->get_last_modified(work.file) != work.file->last_modified) {
+				return KConfigResult::ErrSettingsConflict;
+			}
+		}
+		KSettingsJournal journal(get_default_config_filename().c_str());
+		const bool multi = files.size() > 1;
+		defer(for (auto& work : files) if (work.staged) unlink(Driver::temp_name(work.file).c_str()));
+		// No live callbacks or replacements until every temporary file is complete.
+		for (auto& work : files) {
+			auto entry = multi ? &journal.entries.emplace_back() : nullptr;
+			if (!Driver::stage(work.file, work.updated.get(), entry)) return KConfigResult::ErrSaveFile;
+			work.staged = true;
+		}
+		if (multi && !journal.publish()) return KConfigResult::ErrSaveFile;
+		size_t published = 0;
+		for (auto& work : files) {
+			work.staged = false;
+			if (!Driver::publish(work.file)) break;
+			++published;
+		}
+		if (published == files.size() && (!multi || journal.finish())) {
+			for (auto& work : files) work.apply();
+			return KConfigResult::Success;
+		}
+		// A failed commit (including removal of the journal) must not be
+		// reported as success. Leave the journal intact if any undo fails.
+		while (published > 0) {
+			auto& prior = files[--published];
+			const auto& original = journal.entries[published].original;
+			if (Driver::stage(prior.file, original.data(), (int)original.size()) && Driver::publish(prior.file)) continue;
+			klog(KLOG_ERR, "cannot roll back settings file [%s]\n", prior.file->get_filename()->data);
+			prior.apply(); // reflect the version left on disk
+			settings_recovery_pending = true;
+		}
+		if (multi && (settings_recovery_pending || !journal.finish())) {
+			settings_recovery_pending = true;
+			klog(KLOG_ERR, "settings recovery pending; check files and restart before further saves\n");
+			return KConfigResult::ErrPartialSave;
+		}
+		return KConfigResult::ErrSaveFile;
 	}
 	KConfigResult update(const kgl_ref_str_t& path, uint32_t index, khttpd::KXmlNode* xml, KConfigEventType ev_type) {
 		KFiberLocker lock(locker);

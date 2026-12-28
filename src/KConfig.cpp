@@ -440,6 +440,8 @@ static void init_config() {
 	conf.sysHost->doc_root += "webadmin";
 #endif
 	conf.sysHost->browse = false;
+	// The optional console at / must not depend on public virtual-host indexes.
+	conf.sysHost->indexFiles.emplace_back("index.html");
 	KSubVirtualHost* svh = new KSubVirtualHost(conf.sysHost);
 	svh->set_doc_root(conf.sysHost->doc_root.c_str(), "/");
 	//add mime type

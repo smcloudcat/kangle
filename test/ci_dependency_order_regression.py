@@ -23,7 +23,9 @@ WORKFLOW = ROOT / '.github/workflows/kangle.yml'
 
 
 def validate(workflow):
-    steps = workflow['jobs']['build']['steps']
+    job = workflow['jobs']['build']
+    assert job.get('env', {}).get('KANGLE_BUILD') == '${{ github.workspace }}/build/io_uring'
+    steps = job['steps']
 
     def named(name):
         matches = [i for i, step in enumerate(steps) if step.get('name') == name]
@@ -35,16 +37,25 @@ def validate(workflow):
     standalone = named('standalone safety regressions')
     cmake = named('cmake')
     make = named('make')
+    assert 'cmake -S . -B "$KANGLE_BUILD" -DLINUX_IOURING=ON' in steps[cmake]['run']
+    assert 'cmake --build "$KANGLE_BUILD"' in steps[make]['run']
+    release = named('required release regressions and clean install')
+    assert make < release and steps[release].get('run', '').strip() == (
+        'python3 -B test/ci_release_regression.py "$KANGLE_BUILD"'), 'release checks require the fresh build'
+    faults = named('isolated epoll and settings recovery regressions')
+    assert release < faults, 'separate test fixture after the native package checks'
+    fixture = steps[faults].get('run', '')
+    assert 'cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults"' in fixture
+    assert 'ctest --test-dir "$RUNNER_TEMP/settings-faults" --no-tests=error' in fixture
     csrf_service = named('management CSRF service regressions')
     assert make < csrf_service, 'CSRF service probe requires the built binary'
     assert 'test/csrf_service_regression.py' in steps[csrf_service].get('run', '')
-    assert '$GITHUB_WORKSPACE/build/kangle' in steps[csrf_service].get('run', '')
-    make = named('make')
+    assert '$KANGLE_BUILD/kangle' in steps[csrf_service].get('run', '')
     host_service = named('management Host service regressions')
     assert cmake < make < host_service, 'management Host service requires fresh production build'
     assert steps[host_service].get('run', '').strip() == (
         '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B '
-        'test/manage_host_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+        'test/manage_host_service_regression.py "$KANGLE_BUILD/kangle"'
     ), 'management Host service requires explicit fresh binary argument'
     checkouts = [i for i, step in enumerate(steps)
                  if step.get('uses', '').startswith('actions/checkout@')]
@@ -89,13 +100,24 @@ class DependencyOrder(unittest.TestCase):
         mutations = ('late_prepare', 'late_submodule', 'late_node', 'missing_gcc',
                      'missing_sqlite', 'missing_yaml', 'duplicate_submodule', 'missing_async',
                      'early_host_service', 'missing_host_binary', 'missing_csrf_token',
-                     'csrf_before_build', 'missing_checkpoint')
+                     'csrf_before_build', 'missing_checkpoint', 'missing_release', 'missing_faults',
+                     'shared_output', 'wrong_build')
         for mutation in mutations:
             with self.subTest(mutation=mutation):
                 workflow = deepcopy(self.workflow)
                 steps = workflow['jobs']['build']['steps']
                 standalone = next(step for step in steps if step.get('name') == 'standalone safety regressions')
-                if mutation == 'missing_checkpoint':
+                if mutation == 'shared_output':
+                    workflow['jobs']['build']['env']['KANGLE_BUILD'] = '${{ github.workspace }}/build'
+                elif mutation == 'wrong_build':
+                    next(step for step in steps if step.get('name') == 'make')['run'] = 'cmake --build build'
+                elif mutation == 'missing_faults':
+                    steps.remove(next(step for step in steps if step.get('name') ==
+                                      'isolated epoll and settings recovery regressions'))
+                elif mutation == 'missing_release':
+                    steps.remove(next(step for step in steps if step.get('name') ==
+                                      'required release regressions and clean install'))
+                elif mutation == 'missing_checkpoint':
                     standalone['run'] = standalone['run'].replace(
                         'test/disk_checkpoint_regression.py', 'test/not_checkpoint.py')
                 elif mutation in ('early_host_service', 'missing_host_binary'):
@@ -105,7 +127,7 @@ class DependencyOrder(unittest.TestCase):
                         make = next(step for step in steps if step.get('name') == 'make')
                         steps.insert(steps.index(make), host)
                     else:
-                        host['run'] = host['run'].replace(' "$GITHUB_WORKSPACE/build/kangle"', '')
+                        host['run'] = host['run'].replace(' "$KANGLE_BUILD/kangle"', '')
                 elif mutation in ('missing_csrf_token', 'csrf_before_build'):
                     csrf = next(step for step in steps if step.get('name') == 'management CSRF service regressions')
                     if mutation == 'missing_csrf_token':
@@ -115,7 +137,7 @@ class DependencyOrder(unittest.TestCase):
                         make = next(step for step in steps if step.get('name') == 'make')
                         steps.insert(steps.index(make), csrf)
                 elif mutation.startswith('late_'):
-                    target = mutation.removeprefix('late_')
+                    target = mutation[len('late_'):]
                     step = next(step for step in steps if step.get('name') == target or
                                 (target == 'node' and step.get('uses', '').startswith('actions/setup-node@')))
                     steps.remove(step)

@@ -75,10 +75,10 @@ make -j"$(nproc)"
 git submodule update --init --recursive
 ```
 
-最终程序仍会输出到仓库的 `build/` 目录。可以用下面的命令检查已启用的功能：
+程序输出到所选的 CMake 构建目录（这里是 `cmake-build/`）。请为 epoll 和 io_uring 分别使用不同的构建目录。在构建目录中检查已启用的功能：
 
 ```bash
-../build/kangle -v
+./kangle -v
 ```
 
 ## 安装和运行

@@ -13,8 +13,6 @@
 #include <set>
 #include <sstream>
 #include <iostream>
-#include <cerrno>
-#include <climits>
 #include <ctype.h>
 #include <time.h>
 #include "kmalloc.h"
@@ -635,7 +633,10 @@ bool KHttpManage::sendXML(const char* buf, bool addXml) {
 	return sendHttp(s.str().c_str(), s.str().size(), "text/xml");
 }
 bool KHttpManage::config() {
-
+	return sendHttp(render_config());
+}
+KString KHttpManage::render_config() {
+	auto snapshot = kconfig::lock();
 	size_t i = 0;
 
 	string config_header[] = { LANG_SERVICE, LANG_CACHE, LANG_LOG,LANG_RS_LIMIT,klang["data_exchange"], LANG_OTHER_CONFIG, LANG_MANAGE_ADMIN };
@@ -678,6 +679,8 @@ bool KHttpManage::config() {
 	}
 	s << "<br><hr>";
 	s << "<form action=/configsubmit?item=" << item << " method=post>";
+	auto revision = kconfig::settings_revision_locked(item);
+	if (!revision.empty()) s << "<input type=hidden name='config_revision' value='" << revision << "'>";
 
 	if (item == 0) {
 		s << "<table border=0><tr><td valign=top>";
@@ -703,6 +706,8 @@ bool KHttpManage::config() {
 		s << "[<a href='/newlistenform'>" << klang["new_listen"] << "</a>]<br>";
 		s << klang["connect_time_out"] << ":<input name='connect_time_out' size=5 value='" << conf.connect_time_out << "'><br>";
 		s << LANG_TIME_OUT << ":<input name='time_out' size=5 value='" << conf.time_out << "'><br>";
+		s << klang["queue_time_out"] << ":<input type=number min=0 max=2147483647 name='queue_time_out' value='"
+			<< conf.queue_time_out.load(std::memory_order_relaxed) << "'><br>";
 		s << klang["worker_thread"] << ":<select name='worker_thread'>";
 		for (int i = 0; i < 10; i++) {
 			int count = (1 << i) / 2;
@@ -798,7 +803,7 @@ bool KHttpManage::config() {
 		s << "max_io:<input type=text size=4 name='max_io' value='" << conf.max_io << "'><br>";
 		s << "io_buffer:" << get_size(conf.io_buffer) << "<br>";
 		s << "upstream sign : <code title='len=" << conf.upstream_sign_len << "'>" << conf.upstream_sign << "</code><br>\n";
-		s << "<!-- read_hup=" << conf.read_hup << " -->\n";
+		s << "<!-- read_hup=" << conf.read_hup.load() << " -->\n";
 	} else if (item == 5) {
 		s << klang["lang_only_gzip_cache"] << "<select name=only_compress_cache><option value=1 ";
 		if (conf.only_compress_cache == 1) {
@@ -901,40 +906,59 @@ bool KHttpManage::config() {
 	}
 	s << "<br><input type=submit value='" << LANG_SUBMIT << "'></form>" << endTag() << "</body></html>";
 	conf.admin_lock.Unlock();
-	return sendHttp(s.str());
+	return s.str();
 }
-static bool parse_nonnegative_time(const char* value, int& result) {
-	if (!value || !*value) {
-		return false;
-	}
-	errno = 0;
-	char* end = nullptr;
-	long parsed = strtol(value, &end, 10);
-	if (errno != 0 || end == value || *end != '\0' || parsed < 0 || parsed > INT_MAX) {
-		return false;
-	}
-	result = (int)parsed;
-	return true;
-}
-bool console_config_submit(size_t item, KUrlValue& uv,KString &err_msg) {
-	auto checked_update = [&err_msg](kconfig::KConfigResult result, const char* name) {
+bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* conflict) {
+	auto checked_update = [&err_msg, conflict](kconfig::KConfigResult result, const char* name) {
 		if (result == kconfig::KConfigResult::Success) {
 			return true;
 		}
+		if (result == kconfig::KConfigResult::ErrSettingsConflict) {
+			if (conflict) *conflict = true;
+			err_msg = "configuration changed; reload the latest settings before saving";
+			return false;
+		}
 		KStringBuf message;
 		message << "failed to save " << name << " configuration";
+		if (result == kconfig::KConfigResult::ErrPartialSave) {
+			message << "; partial save: check configuration files and restart for recovery";
+		}
 		err_msg = message.str();
 		return false;
 	};
+	std::vector<khttpd::KSafeXmlNode> changes;
+	auto save_settings = [&](const char* name) {
+		return checked_update(kconfig::update_settings_locked(item, uv.getx("config_revision"), changes), name);
+	};
+	auto attributes = [&changes](const kgl_ref_str_t& key, KXmlAttribute& fields) {
+		if (fields.empty()) return;
+		auto node = kconfig::new_xml(key);
+		node->attributes().swap(fields);
+		changes.push_back(std::move(node));
+	};
+	auto text = [&changes, &uv](const kgl_ref_str_t& key) {
+		if (!uv.getx(key.data)) return;
+		auto node = kconfig::new_xml(key);
+		node->get_first()->set_text(uv.get(key.data));
+		changes.push_back(std::move(node));
+	};
 	if (item == 0) {
 		KXmlAttribute attr;
-		attr.emplace("rw", uv.get("time_out"));
-		attr.emplace("connect", uv.get("connect_time_out"));
-		if (!checked_update(kconfig::update("timeout"_CS, 0, nullptr, &attr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "timeout")) return false;
-		//kconfig::update("keep_alive_count"_CS, 0, &getUrlValue("keep_alive_count"), nullptr, kconfig::EvUpdate | kconfig::FlagCreate);
-		auto result = kconfig::update("worker_thread"_CS, 0, &uv.get("worker_thread"), nullptr, kconfig::EvUpdate | kconfig::FlagCreate);
-		if (!checked_update(result, "worker thread")) return false;
+		if (uv.getx("time_out")) attr.emplace("rw", uv.get("time_out"));
+		if (uv.getx("connect_time_out")) attr.emplace("connect", uv.get("connect_time_out"));
+		if (auto value = uv.getx("queue_time_out")) {
+			int seconds;
+			if (!parse_nonnegative_time(value, seconds)) {
+				err_msg = "queue timeout must be a non-negative integer";
+				return false;
+			}
+			attr.emplace("queue", value);
+		}
+		attributes("timeout"_CS, attr);
+		text("worker_thread"_CS);
+		auto lock = kconfig::lock();
+		if (!save_settings("service")) return false;
+		if (!uv.getx("worker_thread")) return true;
 		int worker_thread = atoi(uv.get("worker_thread").c_str());
 		if (worker_thread != conf.select_count) {
 			conf.select_count = worker_thread;
@@ -957,37 +981,39 @@ bool console_config_submit(size_t item, KUrlValue& uv,KString &err_msg) {
 			kconfig::EvUpdate | kconfig::FlagCreate), "log")) return false;
 	} else if (item == 3) {
 		KXmlAttribute connect_attr;
-		connect_attr.emplace("max"_CS, uv.get("max"));
-		connect_attr.emplace("max_per_ip"_CS, uv.get("max_per_ip"));
-		connect_attr.emplace("per_ip_deny"_CS, uv.get("per_ip_deny"));
-		connect_attr.emplace("max_keep_alive"_CS, uv.get("max_keep_alive"));
-		if (!checked_update(kconfig::update("connect"_CS, 0, nullptr, &connect_attr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "connection limit")) return false;
-		if (!checked_update(kconfig::update("min_free_thread"_CS, 0, &uv.get("min_free_thread"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "minimum free thread")) return false;
-#ifdef ENABLE_ADPP
-		if (!checked_update(kconfig::update("process_cpu_usage"_CS, 0, &uv.get("process_cpu_usage"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "process CPU usage")) return false;
+		for (auto key : { "max", "max_per_ip", "max_keep_alive" }) {
+			if (uv.getx(key)) connect_attr.emplace(key, uv.get(key));
+		}
+#ifdef ENABLE_BLACK_LIST
+		// An unchecked checkbox is omitted by the browser.
+		connect_attr.emplace("per_ip_deny"_CS, uv.getx("per_ip_deny") ? uv.getx("per_ip_deny") : "0");
 #endif
-		KXmlAttribute dns_attr;
-		dns_attr.emplace("worker"_CS, uv.get("worker_dns"));
-		if (!checked_update(kconfig::update("dns"_CS, 0, nullptr, &dns_attr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "DNS")) return false;
-
-		KXmlAttribute fiber_attr;
-		fiber_attr.emplace("stack_size"_CS, uv.get("fiber_stack_size"));
-		if (!checked_update(kconfig::update("fiber"_CS, 0, nullptr, &fiber_attr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "fiber")) return false;
-
+		attributes("connect"_CS, connect_attr);
+		text("min_free_thread"_CS);
+#ifdef ENABLE_ADPP
+		text("process_cpu_usage"_CS);
+#endif
+		if (uv.getx("worker_dns")) {
+			KXmlAttribute dns_attr;
+			dns_attr.emplace("worker"_CS, uv.get("worker_dns"));
+			attributes("dns"_CS, dns_attr);
+		}
+		if (uv.getx("fiber_stack_size")) {
+			KXmlAttribute fiber_attr;
+			fiber_attr.emplace("stack_size"_CS, uv.get("fiber_stack_size"));
+			attributes("fiber"_CS, fiber_attr);
+		}
+		auto lock = kconfig::lock();
+		return save_settings("resource limits");
 	} else if (item == 4) {
 		//data exchange
 		KXmlAttribute io_attr;
-		io_attr.emplace("worker"_CS, uv.get("worker_io"));
-		io_attr.emplace("max"_CS, uv.get("max_io"));
-		if (!checked_update(kconfig::update("io"_CS, 0, nullptr, &io_attr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "I/O")) return false;
-		if (!checked_update(kconfig::update("max_post_size"_CS, 0, &uv.get("max_post_size"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "maximum POST size")) return false;
+		if (uv.getx("worker_io")) io_attr.emplace("worker"_CS, uv.get("worker_io"));
+		if (uv.getx("max_io")) io_attr.emplace("max"_CS, uv.get("max_io"));
+		attributes("io"_CS, io_attr);
+		text("max_post_size"_CS);
+		auto lock = kconfig::lock();
+		return save_settings("I/O");
 	} else if (item == 5) {
 #ifdef ENABLE_BLACK_LIST
 		const char* bl_time = uv.getx("bl_time");
@@ -2582,8 +2608,7 @@ void init_manager_handler() {
 		}
 		auto &&file = url.attribute["file"];
 		if (file == KString::empty_string) {
-			kconfig::reload();
-			return send_http2(rq, nullptr, STATUS_NO_CONTENT, nullptr);
+			return send_http2(rq, nullptr, kconfig::reload() ? STATUS_NO_CONTENT : STATUS_SERVICE_UNAVAILABLE, nullptr);
 		}
 		auto name = kstring_from2(file.c_str(), file.size());
 		defer(kstring_release(name));
