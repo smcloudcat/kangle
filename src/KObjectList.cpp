@@ -34,6 +34,11 @@ void KObjectList::add(KHttpObject *m_list)
 		l_end = m_list;
 		l_end->lnext = NULL;
 	}
+	// A request completing after purge can refresh its LRU position, or a
+	// pending disk write can move the entry. Keep it in the dead prefix.
+	if (KBIT_TEST(m_list->index.flags, FLAG_DEAD)) {
+		dead(m_list);
+	}
 #ifndef NDEBUG
 	checkList();
 #endif
@@ -173,7 +178,7 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 {
 	// Keep admission until every raw pointer in the temporary batch has been
 	// processed, including swapout_result() and its final release(). Other
-	// purge/clean operations only mark objects dead and do not remove them.
+	// purge/clean operations can reorder dead objects but do not remove them.
 	KCache::MoveGuard move_guard(cache);
 	if (!move_guard.entered()) {
 		return 0;
@@ -205,7 +210,11 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 			}
 		}
 		if (!is_dead && m_size <= 0) {
-			cache_model = CLEAN_CACHE;
+			// A referenced entry or a batch skipped at recheck still needs
+			// another pass, even if no new purge arrives and we're under quota.
+			if (referenced == 0 && !thead) {
+				cache_model = CLEAN_CACHE;
+			}
 			break;
 		}
 		KTempHttpObject *to = new KTempHttpObject;
@@ -339,18 +348,19 @@ bool KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool re
 }
 int KObjectList::clean_cache(KReg *reg,int flag)
 {
-	cache_model = DROP_DEAD;
 	KHttpObject *obj = l_head;
 	int result = 0;
 	while (obj) {
+		KHttpObject *next = obj->lnext;
 		if (!KBIT_TEST(obj->index.flags,FLAG_DEAD)) {
 			KStringBuf url;
 			if (obj->uk.url->GetUrl(url) && reg->match(url.c_str(),url.size(),flag)>0) {
 				result++;
 				obj->Dead();
-			}			
+				dead(obj);
+			}
 		}
-		obj = obj->lnext;
+		obj = next;
 	}
 	return result;
 }

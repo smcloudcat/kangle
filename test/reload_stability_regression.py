@@ -76,6 +76,33 @@ def resources(proc):
     return dict(rss_kib=memory.working_set // 1024, handles=count.value)
 
 
+def snapshot(proc, admin, clients):
+    # info counts its own request. Wait only for pending close callbacks;
+    # never substitute a process-wide handle count for live HTTP connections.
+    deadline = time.monotonic() + 3
+    while True:
+        sample = resources(proc)
+        info = admin.result('info')
+        sample.update(connections=int(info['connect']) - 1, cache_count=int(info['cache_count']),
+                      cache_mem_count=int(info['cache_mem_count']), thread_free=int(info['thread_free']))
+        if sample['connections'] == clients:
+            return sample
+        assert sample['connections'] > clients and time.monotonic() < deadline, (clients, sample)
+        time.sleep(.05)
+
+
+def wait_for_cache(proc, admin, expected):
+    started = time.monotonic()
+    while True:
+        idle = snapshot(proc, admin, 0)
+        idle['wait_s'] = round(time.monotonic() - started, 3)
+        if idle['cache_count'] == idle['cache_mem_count'] == expected:
+            print('Cache after drain:', json.dumps(idle), flush=True)
+            return idle
+        assert idle['wait_s'] < 12, ('cache did not drain', expected, idle)
+        time.sleep(.25)
+
+
 def configure(root, template, front, admin, origin, uncached):
     # Keep the shipped routing and index settings. Never run a template's
     # original listeners, management credentials or external modules.
@@ -141,7 +168,10 @@ def cycle(index, root, front, dynamic, admin, origin, proc, pool, args):
         if args.uncached:
             assert before == site.encode(), (index, site, before)
             return False
-        admin.submit('/core.whm?whm_call=clean_cache&format=json', {'url': 'http://' + host + '/index.html'})
+        url = 'http://' + host + '/index.html'
+        if index == 1:
+            url = '3http://' + host + '/ind'
+        admin.submit('/core.whm?whm_call=clean_cache&format=json', {'url': url})
         status, data, _ = request(dynamic, 'GET', '/index.html', host)
         assert (status, data) == (200, site.encode()), (index, site, status, data[:100])
         return before != data
@@ -165,7 +195,7 @@ def cycle(index, root, front, dynamic, admin, origin, proc, pool, args):
             if index == 0:
                 reload('<config><vh', 2, True)
                 assert b'keep its running config' in admin.server_log.read_bytes()
-            opened = resources(proc)
+            opened = snapshot(proc, admin, CLIENTS)
             assert not pending.done(), 'in-flight response ended during reload'
         finally:
             origin.release.set()
@@ -212,7 +242,7 @@ def run(args, root, origin):
             for index in range(WARMUP + args.cycles):
                 opened, cached_previous = cycle(index, root, front, dynamic, admin, origin, proc, pool, args)
                 time.sleep(.1)
-                drained = resources(proc)
+                drained = snapshot(proc, admin, 0)
                 if index < WARMUP - 1:
                     continue
                 if index == WARMUP - 1:
@@ -221,7 +251,7 @@ def run(args, root, origin):
                 deadline = time.monotonic() + 3
                 while drained['handles'] > baseline['handles'] + 2 and time.monotonic() < deadline:
                     time.sleep(.05)
-                    drained = resources(proc)
+                    drained = snapshot(proc, admin, 0)
                 number = index - WARMUP + 1
                 sample = dict(cycle=number, elapsed_s=round(time.monotonic() - started, 3),
                               opened=opened, drained=drained, cached_previous=cached_previous)
@@ -231,6 +261,14 @@ def run(args, root, origin):
                 assert opened['handles'] >= drained['handles'] + CLIENTS, sample
                 assert drained['handles'] <= baseline['handles'] + 2, sample
                 assert drained['rss_kib'] <= baseline['rss_kib'] + 8192, sample
+        # Only the sites' two index pages are cacheable. Check targeted
+        # purges before any regex purge can trigger another cleanup scan.
+        idle = wait_for_cache(proc, admin, 0 if args.uncached else 2)
+        if not args.uncached:
+            # fallback was served last, behind the other live entry in LRU order.
+            admin.submit('/core.whm?whm_call=clean_cache&format=json',
+                         {'url': '1^http://fallback[.]test(:[0-9]+)?/index[.]html$'})
+            wait_for_cache(proc, admin, 1)
         assert [path.read_bytes() for path in files] == original
     finally:
         stop_server(proc, binary)
@@ -241,7 +279,7 @@ def run(args, root, origin):
                 warmup=WARMUP, cycles=args.cycles, delay=args.delay, clients=CLIENTS, uncached=args.uncached,
                 static_requests=2 * CLIENTS * args.cycles, proxy_requests=(CLIENTS + 1) * args.cycles,
                 dynamic_requests=(1 if args.uncached else 2) * args.cycles, reloads=2 * args.cycles,
-                cached_previous=sum(sample['cached_previous'] for sample in samples[1:]), samples=samples)
+                cached_previous=sum(sample['cached_previous'] for sample in samples[1:]), idle=idle, samples=samples)
 
 
 def main():

@@ -12,7 +12,6 @@
 #endif
 #include "KHttpObjectHash.h"
 extern volatile uint32_t disk_file_base;
-void handle_purge_object(KHttpObject *obj,void *param);
 void handle_cache_info(KHttpObject *obj,void *param);
 struct KCacheInfo
 {
@@ -205,14 +204,7 @@ public:
 		cacheLock.Unlock();
 		return result;
 	}
-	int clean_cache(KUrl *url,bool wide)
-	{
-		int count = 0;
-		for (int i=0;i<HASH_SIZE;i++) {
-			count += objHash[i].purge(url,wide,handle_purge_object,NULL);
-		}
-		return count;
-	}
+	int clean_cache(KUrl *url, bool wide);
 	bool IsCleanBlocked()
 	{
 		return clean_blocked;
