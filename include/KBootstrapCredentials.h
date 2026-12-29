@@ -84,14 +84,14 @@ inline bool private_create(const std::string& path, const std::string& content) 
     return ok;
 #endif
 }
-inline bool read_file(const std::string& path, std::string& text) {
+inline bool read_file(const std::string& path, std::string& text, size_t limit = 16 * 1024 * 1024) {
     FILE* fp = fopen(path.c_str(), "rb");
     if (!fp) return false;
     text.clear();
     char buf[4096]; size_t n;
     while ((n = fread(buf, 1, sizeof(buf), fp)) != 0) {
         text.append(buf, n);
-        if (text.size() > 16 * 1024 * 1024) { fclose(fp); return false; }
+        if (text.size() > limit) { fclose(fp); return false; }
     }
     bool ok = !ferror(fp);
     return fclose(fp) == 0 && ok;

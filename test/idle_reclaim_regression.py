@@ -16,14 +16,19 @@ not deterministic remote-selector dispatch or concurrent admission races.
 
 Usage: python3 test/idle_reclaim_regression.py /path/to/build/kangle
 """
+import errno
 import pathlib
 import resource
+import select
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+
+if sys.flags.optimize:
+    raise SystemExit('idle reclaim regression requires Python assertions')
 
 REQUEST = b"GET /kangle.status HTTP/1.1\r\nHost: localhost\r\n\r\n"
 
@@ -63,14 +68,27 @@ def keepalive_client(port, timeout):
     return conn
 
 
-def closed_by_server(conn):
-    conn.settimeout(0.2)
-    try:
-        return conn.recv(1) == b""
-    except socket.timeout:
-        return False
-    except OSError:
-        return True
+def count_closed(connections):
+    # One observation window for the whole set. Serial per-socket timeouts
+    # can reach the normal 30s idle timeout and miscount it as reclamation.
+    poller = select.poll()
+    sockets = {conn.fileno(): conn for conn in connections}
+    for fd in sockets:
+        poller.register(fd, select.POLLIN)
+    closed = 0
+    for fd, events in poller.poll(1000):
+        assert not events & select.POLLNVAL, 'invalid idle descriptor'
+        conn = sockets[fd]
+        conn.setblocking(False)
+        try:
+            data = conn.recv(1, socket.MSG_PEEK)
+        except BlockingIOError:
+            continue
+        except ConnectionError:
+            data = b''
+        assert not data, 'unexpected data on an idle connection'
+        closed += 1
+    return closed
 
 
 def run_case(executable, name, config, fill, preexec=None, exact_fill=False,
@@ -114,8 +132,7 @@ def run_case(executable, name, config, fill, preexec=None, exact_fill=False,
                 if exact_fill:
                     assert len(idle) == fill, "%s: did not fill all %d slots" % (name, fill)
                     # A successful fill alone is not saturation evidence if earlier
-                    # sockets were already reclaimed. Check without consuming data
-                    # or waiting 0.2 seconds per socket (which could mask timeouts).
+                    # sockets were already reclaimed. Check without consuming data.
                     for c in idle:
                         c.setblocking(False)
                         try:
@@ -143,14 +160,14 @@ def run_case(executable, name, config, fill, preexec=None, exact_fill=False,
                 assert served is not None, "%s: new client not served after %.1fs (%d idle)" % (name, elapsed, len(idle))
                 assert elapsed < 5, name + ": recovery exceeded 5 seconds"
                 served.close()
-                reclaimed = sum(1 for c in idle if closed_by_server(c))
+                reclaimed = count_closed(idle)
                 if expect_reclaim:
                     assert reclaimed > 0, name + ": no idle connection was closed"
                 else:
                     assert reclaimed == 0, name + ": unlimited control reclaimed idle connections"
                     assert attempts == 1, name + ": unlimited control needed a retry"
                 # The actual saturation branch must have run; a 200 alone does
-                # not prove connect.max was reached. Logs can be in var/ as well
+                # not prove the requested limit was reached. Logs can be in var/ as well
                 # as the captured console depending on the build configuration.
                 logs = (base / "console.log").read_bytes()
                 for log in (base / "var").rglob("*"):
@@ -160,7 +177,7 @@ def run_case(executable, name, config, fill, preexec=None, exact_fill=False,
                     grown = ("worker thread grow to [%d] success." % selectors).encode()
                     assert grown in logs, name + ": multiple selectors not confirmed"
                 if limit_log:
-                    assert limit_log in logs, name + ": no connect-max saturation log"
+                    assert limit_log in logs, "%s: missing saturation log %r" % (name, limit_log)
                 elif not expect_reclaim:
                     assert b"connect max [" not in logs, name + ": unlimited control hit a cap"
                 assert process.poll() is None, name + ": server exited"
@@ -185,7 +202,8 @@ def main():
     base_config = ('<config><worker_thread>1</worker_thread><listen ip="127.0.0.1" port="%d" type="http"/>'
                    '<timeout rw="30" connect="5"/><request action="allow"/>{}</config>')
     run_case(executable, "out of file descriptors", base_config.format(""), 200,
-             lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128)))
+             lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128)),
+             limit_log=b"accept failed errno=%d " % errno.EMFILE)
     run_case(executable, "connect max", base_config.format('<connect max="20" max_per_ip="0"/>'), 20,
              exact_fill=True, limit_log=b"connect max [20] reached")
     multi_config = base_config.replace("<worker_thread>1</worker_thread>",

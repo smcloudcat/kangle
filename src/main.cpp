@@ -637,17 +637,15 @@ void sigcatch(int sig) {
 	}
 #endif
 }
-#if !defined(_WIN32)
 /* Stop at a fatal startup error. The error log is flushed first, then the
  * process ends without running static destructors: the configuration is
  * still loaded at this point, and tearing it down here trips debug checks. */
-static void fatal_exit(int code) {
+[[noreturn]] void fatal_exit(int code) {
 	errorLogger.startLog();
 	errorLogger.endLog(true);
 	fflush(NULL);
 	_exit(code);
 }
-#endif
 void set_user() {
 #if	!defined(_WIN32)
 	if (!conf.run_user.empty()) {

@@ -43,6 +43,7 @@ extern "C" {
 #define WHM_EVENT_FAILED     405
 #define WHM_NEED_VH          406
 #define WHM_PACKAGE_ERROR    407
+#define WHM_CONFLICT         409
 #define WHM_CALL_FAILED      500
 #define WHM_MODULE_NOT_FOUND 501
 #define WHM_CALL_NOT_FOUND   502

@@ -8,6 +8,38 @@ import unittest
 from unittest import mock
 
 import loopback_benchmark as benchmark
+import loopback_compare as compare
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_requires_distinct_builds_and_same_selector(self):
+        before = dict(sha256='a', selector='epoll')
+        with self.assertRaisesRegex(ValueError, 'same executable'):
+            compare.validate_builds(before, before.copy())
+        with self.assertRaisesRegex(ValueError, 'selector'):
+            compare.validate_builds(before, dict(sha256='b', selector='iouring'))
+        compare.validate_builds(before, dict(sha256='b', selector='epoll'))
+
+    def test_requires_every_scenario_and_sample(self):
+        report = dict(success=True, environment=dict(binary_sha256='a'), scenarios=[
+            dict(valid=True, errors=0, requests=100, latency_ms_samples=list(range(1, 101)),
+                 concurrency=1, cache_mode=mode, encoding=encoding, successful_requests_per_s=10)
+            for mode in ('hit', 'miss') for encoding in ('identity', 'gzip')])
+        self.assertEqual(compare.measurements(report, 'a', 100, [1])['c1-identity-hit']['p99_ms'], 99)
+        with self.assertRaisesRegex(ValueError, 'executable'):
+            compare.measurements(report, 'b', 100, [1])
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            compare.measurements(report, 'a', 100, [1, 8])
+        report['scenarios'][0]['latency_ms_samples'].pop()
+        with self.assertRaisesRegex(ValueError, 'invalid'):
+            compare.measurements(report, 'a', 100, [1])
+
+    def test_preserves_pairing(self):
+        def sample(rps):
+            return {'case': dict(rps=rps, p99_ms=1)}
+        pairs = [dict(before=sample(10), after=sample(20)), dict(after=sample(50), before=sample(100))]
+        result = compare.summarize(pairs)['case']['rps']
+        self.assertEqual((result['before'], result['after'], result['paired_pct']), (55, 35, 25))
 
 
 class BenchmarkValidationTests(unittest.TestCase):

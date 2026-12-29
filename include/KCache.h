@@ -5,13 +5,13 @@
 #include "KMutex.h"
 #include "KHttpObject.h"
 #include "KObjectList.h"
+#include "kselector.h"
 #include "kmalloc.h"
 #ifdef ENABLE_DB_DISK_INDEX
 #include "KDiskCacheIndex.h"
 #endif
 #include "KHttpObjectHash.h"
 extern volatile uint32_t disk_file_base;
-void handle_purge_object(KHttpObject *obj,void *param);
 void handle_cache_info(KHttpObject *obj,void *param);
 struct KCacheInfo
 {
@@ -113,7 +113,7 @@ public:
 	void flush_mem_to_disk()
 	{
 		KBufferFile bf;
-		objList[LIST_IN_MEM].move(&bf,kgl_current_msec,1, true);
+		objList[LIST_IN_MEM].move(&bf,kgl_monotonic_msec(),1, true);
 	}
 	bool check_count_limit(INT64 maxMemSize)
 	{
@@ -125,11 +125,12 @@ public:
 			cacheLock.Unlock();
 			return false;
 		}
-		int kill_count = cache_count - max_count;
-		objList[LIST_IN_DISK].dead_count(kill_count);
-		objList[LIST_IN_MEM].dead_count(kill_count);
+		const int target = cache_count - max_count;
+		int remaining = target;
+		objList[LIST_IN_DISK].dead_count(remaining);
+		objList[LIST_IN_MEM].dead_count(remaining);
 		cacheLock.Unlock();
-		klog(KLOG_ERR, "cache count limit kill count=[%d]\n", kill_count);
+		klog(KLOG_ERR, "cache count limit target=%d visited=%d remaining=%d\n", target, target - remaining, remaining);
 		return true;
 	}
 	void flush(int64_t last_msec,INT64 maxMemSize,INT64 maxDiskSize,bool disk_is_radio)
@@ -162,11 +163,10 @@ public:
 			klog(KLOG_INFO, "clean disk list count is zero,now clean it from memory list.\n");
 		}
 #endif
-		klog(KLOG_DEBUG, "cache flush, killed memory [" INT64_FORMAT " %d],killed disk [" INT64_FORMAT " %d]\n",
-			kill_mem_size,
-			memory_clean_count,
-			kill_disk_size,
-			disk_clean_count);
+		klog(KLOG_DEBUG, "cache flush memory_target_bytes=" INT64_FORMAT " memory_processed=%d "
+			"disk_target_bytes=" INT64_FORMAT " disk_processed=%d elapsed_ms=" INT64_FORMAT "\n",
+			kill_mem_size > 0 ? kill_mem_size : 0, memory_clean_count,
+			kill_disk_size > 0 ? kill_disk_size : 0, disk_clean_count, kgl_monotonic_msec() - last_msec);
 		return;
 	}
 	void getSize(INT64 &memSize,INT64 &diskSize,int &mem_count,int &disk_count)
@@ -204,14 +204,7 @@ public:
 		cacheLock.Unlock();
 		return result;
 	}
-	int clean_cache(KUrl *url,bool wide)
-	{
-		int count = 0;
-		for (int i=0;i<HASH_SIZE;i++) {
-			count += objHash[i].purge(url,wide,handle_purge_object,NULL);
-		}
-		return count;
-	}
+	int clean_cache(KUrl *url, bool wide);
 	bool IsCleanBlocked()
 	{
 		return clean_blocked;

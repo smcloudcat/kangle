@@ -9,9 +9,6 @@ export default defineConfig({
     vue(),
     vueDevTools(),
   ],
-  build: {
-    outDir: '../webadmin/'
-  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url))
@@ -21,7 +18,8 @@ export default defineConfig({
     proxy: {
       '/core.whm': {
         target: 'http://127.0.0.1:3311/',     
-      }
+      },
+      '/csrf_token': { target: 'http://127.0.0.1:3311/' },
     }
  },
 })

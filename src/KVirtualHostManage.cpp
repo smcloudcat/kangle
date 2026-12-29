@@ -894,16 +894,15 @@ void KVirtualHostManage::getVhIndex(KWStream& s, KVirtualHost* vh, int id) {
 	s << "</td>";
 #endif
 #ifdef ENABLE_VH_QUEUE
-	s << "<td >";
 	if (vh->queue) {
-		s << vh->queue->getWorkerCount() << "/" << vh->queue->getMaxWorker();
+		const auto state = vh->queue->snapshot();
+		s << "<td >" << state.active << "/" << state.workers << "</td><td >" << state.total << "/";
+		if (state.limit) s << state.limit;
+		else s << "&infin;";
+		s << " (" << klang["queue_waiting"] << ": " << state.waiting << ")</td>";
+	} else {
+		s << "<td ></td><td ></td>";
 	}
-	s << "</td>";
-	s << "<td >";
-	if (vh->queue) {
-		s << vh->queue->getQueueSize() << "/" << vh->queue->getMaxQueue();
-	}
-	s << "</td>";
 #endif
 	//*
 	s << "<td >";
@@ -931,8 +930,8 @@ void KVirtualHostManage::dumpLoad(KVirtualHostEvent* ctx, bool revers, const cha
 		s2 << speed << "\t";
 #ifdef ENABLE_VH_QUEUE
 		if (vh->queue) {
-			s2 << vh->queue->getQueueSize() << "\t";
-			s2 << vh->queue->getWorkerCount() << "\t";
+			const auto state = vh->queue->snapshot();
+			s2 << state.waiting << "\t" << state.active << "\t";
 		} else
 #endif
 			s2 << "0\t0";
@@ -984,8 +983,8 @@ void KVirtualHostManage::dumpFlow(KVirtualHostEvent* ctx, bool revers, const cha
 			s2 << vh->get_speed(extend == 2) << "\t";
 #ifdef ENABLE_VH_QUEUE
 			if (vh->queue) {
-				s2 << vh->queue->getQueueSize() << "\t";
-				s2 << vh->queue->getWorkerCount() << "\t";
+				const auto state = vh->queue->snapshot();
+				s2 << state.waiting << "\t" << state.active << "\t";
 			} else
 #endif
 				s2 << "0\t0\t";

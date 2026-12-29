@@ -9,6 +9,7 @@ extern int api_child_key;
 extern int serial;
 
 void my_exit(int code);
+[[noreturn]] void fatal_exit(int code);
 void shutdown_signal(int sig);
 void shutdown();
 void check_graceful_shutdown();

@@ -34,6 +34,11 @@ void KObjectList::add(KHttpObject *m_list)
 		l_end = m_list;
 		l_end->lnext = NULL;
 	}
+	// A request completing after purge can refresh its LRU position, or a
+	// pending disk write can move the entry. Keep it in the dead prefix.
+	if (KBIT_TEST(m_list->index.flags, FLAG_DEAD)) {
+		dead(m_list);
+	}
 #ifndef NDEBUG
 	checkList();
 #endif
@@ -173,22 +178,27 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 {
 	// Keep admission until every raw pointer in the temporary batch has been
 	// processed, including swapout_result() and its final release(). Other
-	// purge/clean operations only mark objects dead and do not remove them.
+	// purge/clean operations can reorder dead objects but do not remove them.
 	KCache::MoveGuard move_guard(cache);
 	if (!move_guard.entered()) {
 		return 0;
 	}
 	bool is_dead = true;
 	int dead_obj_count = 0;
+	int scanned = 0, referenced = 0, selected = 0;
+	const auto started = kgl_monotonic_msec();
 	cache.lock();
+	const auto acquired = kgl_monotonic_msec();
 	if (m_size<=0 && cache_model==CLEAN_CACHE) {
 		cache.unlock();
 		return 0;
 	}
 	KTempHttpObject *thead = NULL;
 	KHttpObject * obj = l_head;
-	while (obj) {	
+	while (obj) {
+		scanned++;
 		if (obj->getRefs() > 1) {
+			referenced++;
 			obj = obj->lnext;
 			continue;
 		}
@@ -200,10 +210,15 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 			}
 		}
 		if (!is_dead && m_size <= 0) {
-			cache_model = CLEAN_CACHE;
+			// A referenced entry or a batch skipped at recheck still needs
+			// another pass, even if no new purge arrives and we're under quota.
+			if (referenced == 0 && !thead) {
+				cache_model = CLEAN_CACHE;
+			}
 			break;
 		}
 		KTempHttpObject *to = new KTempHttpObject;
+		selected++;
 		to->decSize = obj->index.head_size;
 		if (!swapout_flag || (obj->data && obj->data->i.type == MEMORY_OBJECT)) {
 			//磁盘缓存清理或者是内存交换大物件
@@ -224,7 +239,8 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 	}
 	cache.unlock();
 	//实际发生磁盘IO
-	int count = 0;
+	int count = 0, moved = 0;
+	INT64 moved_bytes = 0;
 	while (thead) {
 		KTempHttpObject *tnext = thead->next;
 		KHttpObject *obj = thead->obj;
@@ -246,17 +262,29 @@ int KObjectList::move(KBufferFile *bf, int64_t begin_msec,INT64 m_size,bool swap
 			hash_lock->Unlock();
 		}
 		count++;
-		int gc_used_msec = (int)(kgl_current_msec - begin_msec);
+		int gc_used_msec = (int)(kgl_monotonic_msec() - begin_msec);
+		// Completion consumes the batch entry. Only count its estimated size
+		// when the object actually left this list, including memory-to-disk moves.
+		const auto bytes = thead->decSize;
+		bool left_list;
 		if (swapout_flag && !cache.is_disk_shutdown() && !thead->is_dead) {
-			swapout(thead, bf,gc_used_msec);
+			left_list = swapout(thead, bf,gc_used_msec);
 		} else {
-			swapout_result(thead, gc_used_msec, false);
+			left_list = swapout_result(thead, gc_used_msec, false);
+		}
+		if (left_list) {
+			moved++;
+			moved_bytes += bytes;
 		}
 		thead = tnext;
 	}
+	klog(KLOG_DEBUG, "cache move list=%d scanned=%d referenced=%d selected=%d recheck_skipped=%d "
+		"moved=%d moved_estimate_bytes=" INT64_FORMAT " scan_lock_wait_ms=" INT64_FORMAT " elapsed_ms=" INT64_FORMAT "\n",
+		list_state, scanned, referenced, selected, selected - count, moved, moved_bytes,
+		acquired - started, kgl_monotonic_msec() - started);
 	return count;
 }
-void KObjectList::swapout(KTempHttpObject *thead, KBufferFile *bf,int gc_used_msec)
+bool KObjectList::swapout(KTempHttpObject *thead, KBufferFile *bf,int gc_used_msec)
 {
 #ifdef ENABLE_DISK_CACHE
 	if (bf == NULL) {
@@ -266,9 +294,9 @@ void KObjectList::swapout(KTempHttpObject *thead, KBufferFile *bf,int gc_used_ms
 #else
 	bool result = false;
 #endif
-	swapout_result(thead, gc_used_msec,result);
+	return swapout_result(thead, gc_used_msec,result);
 }
-void KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool result)
+bool KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool result)
 {
 	KMutex * lock = NULL;
 	KHttpObject *obj = thead->obj;
@@ -281,7 +309,8 @@ void KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool re
 		lock = obj->getLock();
 		lock->Lock();
 		KBIT_SET(obj->index.flags, FLAG_IN_DISK);
-		if (obj->list_state == this->list_state && obj->refs <= 1) {
+		const bool moved = obj->list_state == this->list_state && obj->refs <= 1;
+		if (moved) {
 			remove(obj);
 			KBIT_CLR(obj->index.flags, FLAG_IN_MEM);
 			cache.objHash[obj->h].DecMemObjectSize(obj);
@@ -295,7 +324,7 @@ void KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool re
 		hash_lock->Unlock();
 		cache.unlock();
 		delete thead;
-		return;
+		return moved;
 	}
 #endif
 	bool removed_result = false;
@@ -315,21 +344,23 @@ void KObjectList::swapout_result(KTempHttpObject *thead,int gc_used_msec,bool re
 		obj->release();
 	}
 	delete thead;
+	return removed_result;
 }
 int KObjectList::clean_cache(KReg *reg,int flag)
 {
-	cache_model = DROP_DEAD;
 	KHttpObject *obj = l_head;
 	int result = 0;
 	while (obj) {
+		KHttpObject *next = obj->lnext;
 		if (!KBIT_TEST(obj->index.flags,FLAG_DEAD)) {
 			KStringBuf url;
 			if (obj->uk.url->GetUrl(url) && reg->match(url.c_str(),url.size(),flag)>0) {
 				result++;
 				obj->Dead();
-			}			
+				dead(obj);
+			}
 		}
-		obj = obj->lnext;
+		obj = next;
 	}
 	return result;
 }

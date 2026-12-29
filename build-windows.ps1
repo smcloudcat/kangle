@@ -49,8 +49,18 @@ if ($LASTEXITCODE -ne 0) { throw 'Kangle CMake configuration failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Kangle compilation failed' }
 
 $ctest = Join-Path (Split-Path $cmake -Parent) 'ctest.exe'
-& $ctest --test-dir $BuildDirectory -C RelWithDebInfo -R '^(protocol_regression|dav_lock_regression)$' --output-on-failure
+$required = @('protocol_regression', 'dav_lock_regression', 'html_escape_regression', 'startup_ready',
+              'reload_stability', 'reload_control', 'config_roundtrip', 'queue_wait', 'queue_lifecycle')
+$pattern = '^(' + ($required -join '|') + ')$'
+$report = Join-Path $BuildDirectory 'required-windows.xml'
+& $ctest --test-dir $BuildDirectory -C RelWithDebInfo -R $pattern --no-tests=error --output-on-failure --output-junit $report
 if ($LASTEXITCODE -ne 0) { throw 'Kangle regression tests failed' }
+# CTest can return success when a matching test was skipped or not registered.
+[xml]$results = Get-Content -LiteralPath $report -Raw -Encoding UTF8
+$passed = $results.SelectNodes("/testsuite/testcase[@status='run' and not(skipped or failure or error)]")
+foreach ($name in $required) {
+    if ($name -notin $passed.name) { throw "Required test did not pass: $name" }
+}
 
 & $cmake --install $BuildDirectory --config RelWithDebInfo --prefix $installDirectory
 if ($LASTEXITCODE -ne 0) { throw 'Kangle SDK staging failed' }

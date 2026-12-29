@@ -506,8 +506,7 @@ int WhmCore::call_reload_vh(const char* call_name, const char* event_type, WhmCo
 	auto uv = ctx->getUrlValue();
 	KString name = uv->get("name");
 	if (strcmp(call_name, "reload_all_vh") == 0 || name.empty()) {
-		kconfig::reload();
-		return WHM_OK;
+		return call_reload(call_name, event_type, ctx);
 	}
 
 	const bool deleting = strcmp(call_name, "del_vh") == 0;
@@ -524,7 +523,10 @@ int WhmCore::call_reload_vh(const char* call_name, const char* event_type, WhmCo
 		// A newly-created database virtual host has no config-file entry yet;
 		// non-database virtual hosts also use a different source name.  A full
 		// scan handles both cases while preserving the legacy WHM contract.
-		kconfig::reload();
+		if (call_reload(call_name, event_type, ctx) != WHM_OK) {
+			if (old_vh) old_vh->release();
+			return WHM_CALL_FAILED;
+		}
 	}
 
 	if (deleting) {
@@ -553,7 +555,10 @@ int WhmCore::call_reload_vh(const char* call_name, const char* event_type, WhmCo
 	return WHM_OK;
 }
 int WhmCore::call_reload(const char* call_name, const char* event_type, WhmContext* ctx) {
-	kconfig::reload();
+	if (!kconfig::reload()) {
+		ctx->setStatus("settings recovery pending; check files and restart");
+		return WHM_CALL_FAILED;
+	}
 	return WHM_OK;
 }
 int WhmCore::call_reload_vh_access(const char* call_name, const char* event_type, WhmContext* ctx) {
@@ -563,8 +568,7 @@ int WhmCore::call_reload_vh_access(const char* call_name, const char* event_type
 	}
 	// Access files are part of the configuration tree.  A complete reload is
 	// required here because their source name may be relative to the vhost.
-	kconfig::reload();
-	return WHM_OK;
+	return call_reload(call_name, event_type, ctx);
 }
 int WhmCore::call_info(const char* call_name, const char* event_type, WhmContext* ctx) {
 
@@ -916,8 +920,12 @@ int WhmCore::call_stat_vh(const char* call_name, const char* event_type, WhmCont
 #endif
 #ifdef ENABLE_VH_QUEUE
 	if (vh->queue) {
-		ctx->add("queue", vh->queue->getQueueSize());
-		ctx->add("worker", vh->queue->getWorkerCount());
+		const auto state = vh->queue->snapshot();
+		ctx->add("queue", state.waiting);
+		ctx->add("worker", state.active);
+		ctx->add("queue_total", state.total);
+		ctx->add("max_queue", state.limit);
+		ctx->add("max_worker", state.workers);
 	}
 #endif
 #ifdef ENABLE_BLACK_LIST
@@ -1162,10 +1170,14 @@ int WhmCore::call_config(const char* call_name, const char* event_type, WhmConte
 	auto uv = ctx->getUrlValue();
 	size_t item = atoi(uv->remove("item").c_str());
 	auto sl = ctx->data();
+	auto snapshot = kconfig::lock();
+	auto revision = kconfig::settings_revision_locked(item);
+	if (!revision.empty()) sl->add("config_revision", revision);
 	conf.admin_lock.Lock();
 	if (item == 0) {
 		sl->add("connect_time_out", conf.connect_time_out);
 		sl->add("time_out", conf.time_out);
+		sl->add("queue_time_out", conf.queue_time_out.load(std::memory_order_relaxed));
 		sl->add("worker_thread", conf.select_count);
 	} else if (item == 1) {
 		sl->add("default", conf.default_cache);
@@ -1204,6 +1216,8 @@ int WhmCore::call_config(const char* call_name, const char* event_type, WhmConte
 
 		sl->add("max_per_ip", conf.max_per_ip);
 		sl->add("max_keep_alive", conf.keep_alive_count);
+		sl->add("req_rate", conf.req_rate);
+		sl->add("req_burst", conf.req_burst);
 #ifdef ENABLE_BLACK_LIST
 		sl->add("per_ip_deny", conf.per_ip_deny);
 #endif
@@ -1292,9 +1306,10 @@ int WhmCore::call_config_submit(const char* call_name, const char* event_type, W
 	auto uv = ctx->getUrlValue();
 	size_t item = atoi(uv->remove("item").c_str());
 	KString err_msg;
-	if (!console_config_submit(item, *uv, err_msg)) {
+	bool conflict = false;
+	if (!console_config_submit(item, *uv, err_msg, &conflict)) {
 		ctx->setStatus(err_msg.c_str());
-		return WHM_CALL_FAILED;
+		return conflict ? WHM_CONFLICT : WHM_CALL_FAILED;
 	}
 	return WHM_OK;
 }

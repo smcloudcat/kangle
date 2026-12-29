@@ -34,6 +34,7 @@
 #include <unistd.h>
 #endif
 #include <vector>
+#include <atomic>
 #include <list>
 #include <string>
 #include <map>
@@ -227,7 +228,6 @@ public:
 #ifdef ENABLE_TF_EXCHANGE
 	INT64 max_post_size = 8388608;
 #endif
-	bool read_hup = true;
 #ifdef KSOCKET_UNIX	
 	bool unix_socket = true;
 #endif
@@ -327,6 +327,9 @@ public:
 	unsigned keep_alive_count = 0;
 	unsigned time_out = 60;
 	unsigned connect_time_out = 0;
+	std::atomic<unsigned> queue_time_out{ 0 };
+	// KConfigBase used to zero this switch in its constructor.
+	std::atomic<bool> read_hup{ false };
 	int auth_delay = 5;
 	void set_connect_time_out(unsigned val) {
 		connect_time_out = val;

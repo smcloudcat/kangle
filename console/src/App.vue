@@ -3,9 +3,9 @@ import { RouterLink, RouterView } from 'vue-router'
 </script>
 
 <template>
-  <table width="100%">
+  <table class="shell" width="100%">
     <tr>
-      <td valign="top" width="160px;">        
+      <td class="menu" valign="top">
           <div id="pmalogo">
             <img id="imgpmalogo" src="./assets/logo.gif" alt="kangle">
           </div>
@@ -55,3 +55,16 @@ import { RouterLink, RouterView } from 'vue-router'
     </tr>
   </table>
 </template>
+<style scoped>
+.shell { font: 15px/1.45 system-ui, sans-serif; color: #202b30; }
+.menu { width: 160px; padding-right: 1.5rem; }
+.menu a { color: #34566e; text-decoration: none; }
+.menu a:hover, .menu .router-link-active { color: #356816; text-decoration: underline; }
+@media (max-width: 680px) {
+  .shell, .shell > tr, .shell > tr > td { display: block; }
+  .menu { width: auto; padding: 0 0 .5rem; border-bottom: 1px solid #d1d9dc; }
+  .menu table { display: flex; flex-wrap: wrap; column-gap: .9rem; }
+  .menu td { white-space: nowrap; }
+  #imgpmalogo { width: 112px; }
+}
+</style>

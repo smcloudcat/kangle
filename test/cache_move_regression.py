@@ -26,7 +26,7 @@ guard = header[header.index("\tclass MoveGuard"):header.index("\tvoid lock()", h
 assert "move_in_progress = false" in (ROOT / "src/KCache.cpp").read_text()
 assert "KCache::MoveGuard move_guard(cache)" in function("void KObjectList::swap_all_obj()")
 move_body = function("int KObjectList::move(")
-result_body = function("void KObjectList::swapout_result(")
+result_body = function("bool KObjectList::swapout_result(")
 # The batch must not start I/O on an object a request has acquired meanwhile, and
 # must mark it while it does, so finders cannot pick it up mid-eviction.
 assert "obj->set_evicting(true)" in move_body
@@ -43,6 +43,8 @@ code = r'''
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <mutex>
 #include <thread>
 #include <iostream>
@@ -88,6 +90,7 @@ public:
 #define CLEAN_CACHE 0
 #define DROP_DEAD 1
 #define MEMORY_OBJECT 0
+#define LIST_IN_NONE -1
 #define LIST_IN_MEM 0
 #define LIST_IN_DISK 1
 #define FLAG_DEAD 1
@@ -98,7 +101,10 @@ public:
 #define KBIT_SET(x,b) ((x)|=(b))
 #define KBIT_CLR(x,b) ((x)&=~(b))
 using INT64 = long long;
-int64_t kgl_current_msec = 0;
+INT64 kgl_monotonic_msec(){return 0;}
+#define INT64_FORMAT "%lld"
+char last_log[512];
+#define klog(level, ...) std::snprintf(last_log, sizeof(last_log), __VA_ARGS__)
 struct KMutex { std::mutex m; void Lock(){m.lock();} void Unlock(){m.unlock();} };
 struct KBufferFile {};
 struct Data { struct { int type = MEMORY_OBJECT; } i; };
@@ -108,7 +114,7 @@ bool io_entered = false, io_resume = false, pause_io = false, io_result = true;
 std::atomic<int> io_calls(0), releases(0), removals(0);
 struct KHttpObject {
     struct { int flags = FLAG_IN_MEM; INT64 head_size = 1, content_length = 1; } index;
-    KHttpObject *lnext = nullptr;
+    KHttpObject *lnext = nullptr, *lprev = nullptr;
     Data *data = new Data;
     std::atomic<int> refs{1};
     int list_state = LIST_IN_MEM, h = 0;
@@ -145,20 +151,18 @@ bool KHttpObject::evicting_during_io = false;
 struct KTempHttpObject { KHttpObject *obj; bool is_dead; INT64 decSize; KTempHttpObject *next; };
 struct KObjectList {
     int list_state = 0, cache_model = DROP_DEAD;
-    KHttpObject *l_head = nullptr;
-    void remove(KHttpObject *o){
-        // The production remove() unlinks any node; the batch is built from the
-        // tail backwards, so entries are not visited in list order.
-        KHttpObject **link = &l_head;
-        while (*link && *link != o) link = &(*link)->lnext;
-        assert(*link == o);
-        *link = o->lnext;
-        ++removals;
+    KHttpObject *l_head = nullptr, *l_end = nullptr;
+    void checkList(){
+        assert((l_head == nullptr) == (l_end == nullptr));
+        if (l_head) assert(!l_head->lprev && !l_end->lnext);
     }
-    void add(KHttpObject *o){o->list_state=list_state; o->lnext=l_head; l_head=o;}
+    void remove(KHttpObject *o){++removals; unlink_node(o);}
+    void unlink_node(KHttpObject *);
+    void add(KHttpObject *);
+    void dead(KHttpObject *);
     int move(KBufferFile *, int64_t, INT64, bool);
-    void swapout(KTempHttpObject *, KBufferFile *, int);
-    void swapout_result(KTempHttpObject *, int, bool);
+    bool swapout(KTempHttpObject *, KBufferFile *, int);
+    bool swapout_result(KTempHttpObject *, int, bool);
 };
 struct Hash {
     KMutex lock;
@@ -176,14 +180,18 @@ struct KCache {
     bool is_disk_shutdown(){return false;}
 '''
 code += guard + "\n} cache;\n"
-for name in ("int KObjectList::move(", "void KObjectList::swapout(", "void KObjectList::swapout_result("):
+code += function("void KObjectList::remove(").replace("::remove(", "::unlink_node(") + "\n"
+for name in ("void KObjectList::add(", "void KObjectList::dead(", "int KObjectList::move(",
+             "bool KObjectList::swapout(", "bool KObjectList::swapout_result("):
     code += function(name) + "\n"
 code += r'''
 void reset(KHttpObject &o) {
-    cache.objList[0].l_head = &o;
+    cache.objList[0].l_head = cache.objList[0].l_end = &o;
     cache.objList[0].list_state = LIST_IN_MEM;
-    cache.objList[1].l_head = nullptr;
+    cache.objList[0].cache_model = DROP_DEAD;
+    cache.objList[1].l_head = cache.objList[1].l_end = nullptr;
     cache.objList[1].list_state = LIST_IN_DISK;
+    cache.objList[1].cache_model = CLEAN_CACHE;
     cache.count = 1;
     io_calls = releases = removals = 0;
     io_entered = io_resume = pause_io = false;
@@ -210,7 +218,7 @@ int main(){
         assert(!cache.move_in_progress && io_calls==1 && removals==1);
         assert(o.list_state==LIST_IN_DISK && !o.data && releases==0);
         io_result=false;
-        assert(cache.objList[1].move(&bf,0,1,false)==1);
+        assert(cache.objList[1].move(&bf,0,0,false)==1);
         assert(releases==1 && cache.count==0 && !cache.move_in_progress);
     }
     // A reader appearing during I/O must preserve data/list membership.
@@ -221,6 +229,7 @@ int main(){
         active.join();
         assert(o.data && removals==0 && releases==0 && !cache.move_in_progress);
         assert(o.evicting_during_io && !o.evicting);
+        assert(std::string(last_log).find("recheck_skipped=0 moved=0 moved_estimate_bytes=0") != std::string::npos);
     }
     // A reader that acquires the object after the batch was built but before any
     // I/O must make the batch skip it: no write, no removal, marker left clear.
@@ -231,14 +240,39 @@ int main(){
         assert(io_calls==0 && removals==0 && releases==0 && !o.evicting);
         assert(o.data && o.list_state==LIST_IN_MEM && !cache.move_in_progress);
         assert(cache.count==1);
+        assert(std::string(last_log).find("selected=1 recheck_skipped=1 moved=0") != std::string::npos);
     }
     // The same recheck protects the dead/purge path used when disk is off.
     {
-        KHttpObject o; reset(o);
+        KHttpObject o, live; reset(o);
+        live.list_state = LIST_IN_NONE;
+        cache.objList[0].add(&live);
+        ++cache.count;
         o.index.flags |= FLAG_DEAD;
         o.acquire_after_scan = true;
         assert(cache.objList[0].move(&bf,0,0,false)==0);
         assert(io_calls==0 && removals==0 && releases==0 && !o.evicting && o.data);
+        assert(cache.objList[0].move(&bf,0,0,false)==0);
+        o.refs=1;
+        assert(cache.objList[0].move(&bf,0,0,false)==1);
+        assert(cache.objList[0].l_head==&live && live.refs==1 && cache.count==1);
+    }
+    // Under budget, move stops at a live head. A late LRU update must
+    // not hide the purged object behind either of the live neighbours.
+    {
+        KHttpObject first, stale, last; reset(first);
+        auto &list = cache.objList[0];
+        list.cache_model = CLEAN_CACHE;
+        stale.list_state = last.list_state = LIST_IN_NONE;
+        list.add(&stale); list.add(&last); cache.count = 3;
+        stale.index.flags |= FLAG_DEAD;
+        list.dead(&stale);
+        assert(list.l_head==&stale && stale.lnext==&first && first.lnext==&last);
+        list.remove(&stale); list.add(&stale);
+        assert(list.move(&bf,0,0,true)==1);
+        assert(stale.refs==0 && releases==1 && cache.count==2 && io_calls==0);
+        assert(list.l_head==&first && list.l_end==&last && first.lnext==&last && last.lprev==&first);
+        assert(list.move(&bf,0,0,true)==0 && list.cache_model==CLEAN_CACHE);
     }
     // Failed disk write takes the original unreferenced eviction path.
     {
@@ -268,12 +302,15 @@ int main(){
             objs[i].index.flags |= FLAG_DEAD;
             objs[i].list_state = LIST_IN_MEM;
             objs[i].lnext = (i + 1 < total) ? &objs[i + 1] : nullptr;
+            objs[i].lprev = i ? &objs[i - 1] : nullptr;
         }
         cache.objList[0].l_head = &objs[0];
+        cache.objList[0].l_end = &objs.back();
         cache.objList[0].cache_model = DROP_DEAD;
         cache.count = total;
         assert(cache.objList[0].move(&bf, 0, 0, false) == 1025);
         assert(removals == 1025 && releases == 1025);
+        assert(std::string(last_log).find("selected=1025 recheck_skipped=0 moved=1025 moved_estimate_bytes=2050") != std::string::npos);
         int left = 0;
         for (KHttpObject *o = cache.objList[0].l_head; o; o = o->lnext) left++;
         assert(left == total - 1025);

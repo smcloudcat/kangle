@@ -31,12 +31,21 @@ void KCache::UpdateVary(KHttpObject *obj, KVary *vary)
 {
 	objHash[obj->h].UpdateVary(obj, vary);
 }
-void handle_purge_object(KHttpObject *obj,void *param)
+int KCache::clean_cache(KUrl *url, bool wide)
 {
-	//char *url = obj->url->getUrl();
-	//klog(KLOG_NOTICE,"purge obj [%s]\n",url);
-	//free(url);
-	obj->Dead();
+	const auto mark = [](KHttpObject *obj, void *param) {
+		obj->Dead();
+		static_cast<KObjectList *>(param)[obj->list_state].dead(obj);
+	};
+	int matched = 0;
+	for (int i = 0; i < HASH_SIZE; ++i) {
+		// Match the insertion/removal lock order. The callback runs under
+		// the hash lock, so it cannot acquire the list lock itself.
+		cacheLock.Lock();
+		matched += objHash[i].purge(url, wide, mark, objList);
+		cacheLock.Unlock();
+	}
+	return matched;
 }
 void handle_cache_info(KHttpObject *obj,void *param)
 {

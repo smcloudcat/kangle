@@ -165,14 +165,14 @@ KTHREAD_FUNCTION check_autoupdate(void* param)
 	KTHREAD_RETURN;
 }
 //}}
-void flush_mem_cache(int64_t last_msec) {
+void flush_mem_cache() {
 	INT64 disk_cache = 0;
 	bool disk_is_radio = false;
 #ifdef ENABLE_DISK_CACHE
 	disk_cache = conf.disk_cache;
 	disk_is_radio = conf.disk_cache_is_radio;
 #endif
-	cache.flush(last_msec, conf.mem_cache, disk_cache, disk_is_radio);
+	cache.flush(kgl_monotonic_msec(), conf.mem_cache, disk_cache, disk_is_radio);
 }
 /*
 void reloadVirtualHostConfig() {
@@ -216,7 +216,7 @@ KTHREAD_FUNCTION time_thread(void* arg) {
 			break;
 		}
 #endif
-		flush_mem_cache(last_msec);
+		flush_mem_cache();
 #ifdef ENABLE_VH_FLOW
 		//自动刷新流量
 		if (conf.flush_flow_time > 0 && nowTime - lastFlushFlowTime > conf.flush_flow_time) {

@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from runtime_fixture import copy_server, stop_server
+from runtime_fixture import copy_server, stop_server, wait_for_start
 import h2.config
 import h2.connection
 import h2.events
@@ -273,7 +273,7 @@ def run(binary):
         http_origin, h2_origin = servers
         frontend, tlsport, legacyport = port(), port(), port()
         subprocess.check_call([os.environ.get('KANGLE_TEST_OPENSSL', 'openssl'), 'req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-keyout', root+'/etc/key.pem', '-out', root+'/etc/cert.pem', '-days', '2', '-subj', '/CN=localhost'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cfg = '''<config><worker_thread>2</worker_thread><timeout rw='8' connect='2'/>
+        cfg = '''<config><worker_thread>2</worker_thread><timeout rw='8' connect='2'/><log level='3'/>
 <listen ip='127.0.0.1' port='{front}h' type='http'/>
 <listen ip='127.0.0.1' port='{tls}' type='https' certificate='etc/cert.pem' certificate_key='etc/key.pem' http2='1'/>
 <listen ip='127.0.0.1' port='{legacy}' type='https' certificate='etc/cert.pem' certificate_key='etc/key.pem' protocols='TLSv1 TLSv1.1 TLSv1.2 TLSv1.3' cipher='DEFAULT:@SECLEVEL=0'/>
@@ -301,14 +301,7 @@ def run(binary):
             f.write(cfg)
         log = open(root+'/console.log', 'wb')
         proc = subprocess.Popen([executable, '-n', '-g'], stdout=log, stderr=log)
-        for _ in range(100):
-            try:
-                socket.create_connection(('127.0.0.1', frontend), timeout=.1).close()
-                break
-            except OSError:
-                time.sleep(.05)
-        else:
-            raise AssertionError('startup failed: '+root)
+        wait_for_start(proc, root+'/var/server.log')
 
         def raw(request):
             s = socket.create_connection(('127.0.0.1', frontend), timeout=5)
@@ -329,7 +322,11 @@ def run(binary):
 
         for path, body in [('trailers', b'abc'), ('empty', b'')]:
             result = raw(('GET /'+path+' HTTP/1.1\r\nHost: http.test\r\nConnection: close\r\n\r\n').encode())
-            check(result[0]==200 and result[2]==body and result[3].get(b'x-meta')==b'ok', 'HTTP/1 response '+path+' and trailer order')
+            valid = result[0]==200 and result[2]==body and result[3].get(b'x-meta')==b'ok'
+            if not valid:
+                print('Unexpected %s response: status=%d body_tail=%r trailers=%r' %
+                      (path, result[0], result[2][-300:], result[3]), file=sys.stderr, flush=True)
+            check(valid, 'HTTP/1 response '+path+' and trailer order')
         head = http.client.HTTPConnection('127.0.0.1', frontend, timeout=5)
         head.request('HEAD', '/', headers={'Host': 'http.test'})
         response = head.getresponse()
@@ -611,6 +608,19 @@ def run(binary):
                 'HTTP/2 authority port preserved: TLS=%s authority=%s' % (use_tls, authority))
             authority_client.sock.close()
 
+        def check_empty_trailers(client, authority, marker):
+            sid = client.request('/empty', end=False, headers=[(':method', 'POST'), (':scheme', 'http'),
+                (':authority', authority), (':path', '/empty'), ('content-type', 'text/plain'), ('content-length', '0')]+
+                ([('trailer', 'x-upload')] if authority == 'http.test' else []))
+            time.sleep(.05)
+            client.cn.send_headers(sid, [('x-upload', marker)], end_stream=True)
+            client.flush()
+            client.done(sid)
+            trailer_key = 'x-final' if authority == 'localhost' else 'x-meta'
+            check(sid not in client.reset and client.headers.get(sid, {}).get(':status') == '200' and
+                not client.body.get(sid) and client.trailers.get(sid, {}).get(trailer_key) == marker,
+                'HTTP/2 zero length request waits for trailers forwarded to '+authority+' '+marker)
+
         cn = H2Client(frontend)
         for authority in ['localhost', 'http.test']:
             sid = cn.request('/upload', end=False, headers=[(':method', 'POST'), (':scheme', 'http'),
@@ -623,15 +633,14 @@ def run(binary):
             trailer_key = 'x-final' if authority == 'localhost' else 'x-meta'
             check(sid not in cn.reset and cn.body.get(sid) == b'abc' and cn.trailers.get(sid, {}).get(trailer_key) == 'native-request',
                 'HTTP/2 Content-Length request trailers forwarded to '+authority)
-            sid = cn.request('/empty', end=False, headers=[(':method', 'POST'), (':scheme', 'http'),
-                (':authority', authority), (':path', '/empty'), ('content-type', 'text/plain'), ('content-length', '0')]+
-                ([('trailer', 'x-upload')] if authority == 'http.test' else []))
-            time.sleep(.05)
-            cn.cn.send_headers(sid, [('x-upload', 'empty-request')], end_stream=True)
-            cn.flush()
-            cn.done(sid)
-            check(sid not in cn.reset and not cn.body.get(sid) and cn.trailers.get(sid, {}).get(trailer_key) == 'empty-request',
-                'HTTP/2 zero length request waits for trailers forwarded to '+authority)
+            check_empty_trailers(cn, authority, 'empty-request')
+        # New frontend connections can land on a different worker from the pooled H2 origin.
+        for index in range(6):
+            other = H2Client(frontend)
+            try:
+                check_empty_trailers(other, 'localhost', 'pooled-%d' % index)
+            finally:
+                other.sock.close()
         for path in ['/known', '/zero', '/trailers-only', '/no-error-reset']:
             sid = cn.request(path)
             cn.done(sid)

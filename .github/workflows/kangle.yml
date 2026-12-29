@@ -49,6 +49,11 @@ jobs:
   build:
 
     runs-on: ubuntu-latest
+    env:
+      # Match build-windows.ps1 for both builds: kasync still declares CMake 2.8.
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      # An output forced back to the source tree's build/ must fail CI.
+      KANGLE_BUILD: ${{ github.workspace }}/build/io_uring
 
     steps:
     - uses: actions/checkout@v4
@@ -64,7 +69,7 @@ jobs:
     - name: prepare
       run: |
         sudo apt-get update
-        sudo apt-get -y install gcc g++ liburing-dev libjemalloc-dev libz-dev libpcre3-dev libbrotli-dev libssl-dev cmake libsqlite3-dev python3-venv python3-yaml openssl
+        sudo apt-get -y install gcc g++ liburing-dev libjemalloc-dev libz-dev libpcre2-dev libbrotli-dev libssl-dev cmake libsqlite3-dev python3-venv python3-yaml openssl
         python3 -m venv "$RUNNER_TEMP/kangle-test-venv"
         "$RUNNER_TEMP/kangle-test-venv/bin/python" -m pip install 'h2>=3.2,<5'
     - name: submodule
@@ -93,42 +98,47 @@ jobs:
         g++ -std=c++11 -Wall -Wextra -Werror test/dav_put_file_regression.cpp -o /tmp/dav_put_file_regression
         /tmp/dav_put_file_regression
     - name: cmake
-      run: cmake -S . -B build -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
+      run: cmake -S . -B "$KANGLE_BUILD" -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
     - name: make
-      run: cd build && make
+      run: cmake --build "$KANGLE_BUILD" --parallel 2
     - name: management Host service regressions
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_host_service_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_host_service_regression.py "$KANGLE_BUILD/kangle"'
     - name: management CSRF service regressions
       run: |
-        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/csrf_service_regression.py "$GITHUB_WORKSPACE/build/kangle"
-        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_form_csrf_regression.py "$GITHUB_WORKSPACE/build/kangle"
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/csrf_service_regression.py "$KANGLE_BUILD/kangle"
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_form_csrf_regression.py "$KANGLE_BUILD/kangle"
     - name: hop-by-hop header and refused upgrade regressions
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/hop_header_upgrade_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/hop_header_upgrade_regression.py "$KANGLE_BUILD/kangle"'
     - name: disk cache clean restart acceptance
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/disk_clean_restart_integration.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/disk_clean_restart_integration.py "$KANGLE_BUILD/kangle"'
     - name: connection admission cap regression
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/connect_admission_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/connect_admission_regression.py "$KANGLE_BUILD/kangle"'
     - name: access log credential masking regression
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/access_log_credential_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/access_log_credential_regression.py "$KANGLE_BUILD/kangle"'
     - name: management password storage regression
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/password_storage_regression.py "$GITHUB_WORKSPACE/build/kangle"'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/password_storage_regression.py "$KANGLE_BUILD/kangle"'
     - name: request budget regression
-      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/request_budget_regression.py "$GITHUB_WORKSPACE/build/kangle"'
-    - name: C++ safety regressions
-      run: ctest --test-dir build --output-on-failure -R '^(gzip_decompress_regression|protocol_regression|dav_lock_regression)$'
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/request_budget_regression.py "$KANGLE_BUILD/kangle"'
+    - name: required release regressions and clean install
+      run: python3 -B test/ci_release_regression.py "$KANGLE_BUILD"
+    - name: isolated epoll and settings recovery regressions
+      run: |
+        cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults" -DCMAKE_BUILD_TYPE=Release -DENABLE_BROTLI=ON -DKANGLE_RECOVERY_BINARY="$KANGLE_BUILD/kangle"
+        cmake --build "$RUNNER_TEMP/settings-faults" --target kangle --parallel 2
+        ctest --test-dir "$RUNNER_TEMP/settings-faults" --no-tests=error --output-on-failure --output-junit "$KANGLE_BUILD/Testing/settings-faults.xml"
     - name: internal download integrity regressions
       run: |
-        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/geo_mark_regression.py "$GITHUB_WORKSPACE/build/kangle"
+        "$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/geo_mark_regression.py "$KANGLE_BUILD/kangle"
     - name: portable service regressions
-      run: ctest --test-dir build --output-on-failure -R '^test_kangle($|_http_protocol$)'
+      run: ctest --test-dir "$KANGLE_BUILD" --no-tests=error --output-on-failure -R '^test_kangle($|_http_protocol$)'
     - name: isolated legacy Go integration regressions
-      run: ctest --test-dir build --output-on-failure -R '^test_kangle_legacy_go$'
+      run: ctest --test-dir "$KANGLE_BUILD" --no-tests=error --output-on-failure -R '^test_kangle_legacy_go$'
     - name: retain service regression diagnostics
       if: always()
       uses: actions/upload-artifact@v4
       with:
         name: kangle-service-regressions
-        path: build/Testing/
+        path: ${{ env.KANGLE_BUILD }}/Testing/
         if-no-files-found: ignore
         retention-days: 7
 

@@ -23,6 +23,7 @@
 #include "kmalloc.h"
 #include "KConfigTree.h"
 
+bool parse_nonnegative_time(const char* value, int& result);
 void on_main_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev);
 void on_ssl_client_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev);
 void on_admin_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev);

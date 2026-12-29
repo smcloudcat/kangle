@@ -171,6 +171,11 @@ namespace kangle {
 		unsigned max = (unsigned)conf.max;
 		unsigned max_per_ip = conf.max_per_ip;
 		kassert(c->server);
+#ifdef LINUX_EPOLL
+		if (!KBIT_TEST(c->server->flags, WORK_MODEL_TCP | WORK_MODEL_SSL)) {
+			KBIT_SET(c->st.base.st_flags, STF_ALLOW_HALF_CLOSE);
+		}
+#endif
 		if (KBIT_TEST(c->server->flags, WORK_MODEL_MANAGE)) {
 			if (max > 0) {
 				max += 100;

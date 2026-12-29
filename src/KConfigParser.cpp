@@ -16,6 +16,8 @@
  * See COPYING file for detail.
  */
 #include <iostream>
+#include <cerrno>
+#include <climits>
 #include "KConfigParser.h"
 #include "KXml.h"
 #include "KAccess.h"
@@ -38,6 +40,19 @@
 #include "KHttpServer.h"
 
 using namespace std;
+bool parse_nonnegative_time(const char* value, int& result) {
+	if (!value || !*value) {
+		return false;
+	}
+	errno = 0;
+	char* end = nullptr;
+	long parsed = strtol(value, &end, 10);
+	if (errno != 0 || end == value || *end != '\0' || parsed < 0 || parsed > INT_MAX) {
+		return false;
+	}
+	result = (int)parsed;
+	return true;
+}
 void on_firewall_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 #ifdef ENABLE_BLACK_LIST
 	if (ev == nullptr || ev->type == kconfig::EvRemove) {
@@ -311,6 +326,11 @@ void on_main_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 			if (connect != attributes.end()) {
 				conf.set_connect_time_out(atoi(connect->second.c_str()));
 			}
+			int seconds = 0;
+			if (!parse_nonnegative_time(attributes.get_string("queue", "0"), seconds)) {
+				klog(KLOG_WARNING, "Invalid timeout queue, using legacy wait policy.\n");
+			}
+			conf.queue_time_out.store((unsigned)seconds, std::memory_order_relaxed);
 			selector_manager_set_timeout(conf.connect_time_out, conf.time_out);
 			http_config.time_out = conf.time_out;
 			return;
@@ -426,6 +446,14 @@ void on_main_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 #endif
 		break;
 	case kconfig::EvRemove:
+		if (xml->is_tag(_KS("read_hup"))) {
+			conf.read_hup = false;
+			return;
+		}
+		if (xml->is_tag(_KS("timeout"))) {
+			conf.queue_time_out.store(0, std::memory_order_relaxed);
+			return;
+		}
 		if (xml->is_tag(_KS("access_log_handle"))) {
 			*conf.logHandle = '\0';
 			::logHandle.setLogHandle(conf.logHandle);
