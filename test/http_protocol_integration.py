@@ -608,6 +608,19 @@ def run(binary):
                 'HTTP/2 authority port preserved: TLS=%s authority=%s' % (use_tls, authority))
             authority_client.sock.close()
 
+        def check_empty_trailers(client, authority, marker):
+            sid = client.request('/empty', end=False, headers=[(':method', 'POST'), (':scheme', 'http'),
+                (':authority', authority), (':path', '/empty'), ('content-type', 'text/plain'), ('content-length', '0')]+
+                ([('trailer', 'x-upload')] if authority == 'http.test' else []))
+            time.sleep(.05)
+            client.cn.send_headers(sid, [('x-upload', marker)], end_stream=True)
+            client.flush()
+            client.done(sid)
+            trailer_key = 'x-final' if authority == 'localhost' else 'x-meta'
+            check(sid not in client.reset and client.headers.get(sid, {}).get(':status') == '200' and
+                not client.body.get(sid) and client.trailers.get(sid, {}).get(trailer_key) == marker,
+                'HTTP/2 zero length request waits for trailers forwarded to '+authority+' '+marker)
+
         cn = H2Client(frontend)
         for authority in ['localhost', 'http.test']:
             sid = cn.request('/upload', end=False, headers=[(':method', 'POST'), (':scheme', 'http'),
@@ -620,15 +633,14 @@ def run(binary):
             trailer_key = 'x-final' if authority == 'localhost' else 'x-meta'
             check(sid not in cn.reset and cn.body.get(sid) == b'abc' and cn.trailers.get(sid, {}).get(trailer_key) == 'native-request',
                 'HTTP/2 Content-Length request trailers forwarded to '+authority)
-            sid = cn.request('/empty', end=False, headers=[(':method', 'POST'), (':scheme', 'http'),
-                (':authority', authority), (':path', '/empty'), ('content-type', 'text/plain'), ('content-length', '0')]+
-                ([('trailer', 'x-upload')] if authority == 'http.test' else []))
-            time.sleep(.05)
-            cn.cn.send_headers(sid, [('x-upload', 'empty-request')], end_stream=True)
-            cn.flush()
-            cn.done(sid)
-            check(sid not in cn.reset and not cn.body.get(sid) and cn.trailers.get(sid, {}).get(trailer_key) == 'empty-request',
-                'HTTP/2 zero length request waits for trailers forwarded to '+authority)
+            check_empty_trailers(cn, authority, 'empty-request')
+        # New frontend connections can land on a different worker from the pooled H2 origin.
+        for index in range(6):
+            other = H2Client(frontend)
+            try:
+                check_empty_trailers(other, 'localhost', 'pooled-%d' % index)
+            finally:
+                other.sock.close()
         for path in ['/known', '/zero', '/trailers-only', '/no-error-reset']:
             sid = cn.request(path)
             cn.done(sid)
