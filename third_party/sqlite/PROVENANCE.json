@@ -1,0 +1,22 @@
+{
+  "name": "sqlite",
+  "version": "3.55.0",
+  "version_number": 3055000,
+  "released": "2026-12-07",
+  "source_id": "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985",
+  "archive": {
+    "url": "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip",
+    "sha3_256": "d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214",
+    "sha256": "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+  },
+  "license": {
+    "statement": "Public domain; upstream notices retained in each file",
+    "url": "https://www.sqlite.org/copyright.html"
+  },
+  "files": {
+    "sqlite3.c": "d16663a4682aed21b2e595c68d94758b94c1efba655636093cf18f12b4c1df5a",
+    "sqlite3.h": "40f64c4288bb9ec835d5f8926bfcbb610e715af625d4041a4d82beaaa3945ed6",
+    "sqlite3ext.h": "48963abfefb41ac329ef9d706acb5eadba952a99a748285c9ded6b5e0942721b",
+    "shell.c": "ad3f9030c8064762aa0417a97c3f0851dd01c8f116a1d5d69e42b2c323dda6f9"
+  }
+}

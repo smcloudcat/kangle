@@ -195,8 +195,8 @@ void parse_text(KUrlValue& uv,const char* text){auto p=strdup(text);assert(uv.pa
         manage_source = (ROOT / 'src/KHttpManage.cpp').read_text()
         self.assertIn('sl->add("manage_host", hosts.str())', core_source)
         self.assertIn('sl->add("auth_type", KHttpAuth::buildType(conf.auth_type))', core_source)
-        admin_update = manage_source.index('kconfig::update("admin"')
-        validates_host = manage_source.index('parseManageHostList', admin_update - 4000)
+        admin_update = manage_source.index('kconfig::update_settings_locked(6')
+        validates_host = manage_source.index('parseManageHostList', manage_source.index('bool changeAdminPassword('))
         self.assertLess(validates_host, admin_update,
                         'manage_host must be validated before the admin node is written')
         # All exported core targets are represented by the real parse_call table.

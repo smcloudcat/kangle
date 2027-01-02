@@ -142,19 +142,103 @@ def exchange(client, host, path, expected):
     assert client.sock and (connection is None or client.sock is connection), 'lost keep-alive'
 
 
+def check_access_reloads(root, front, admin):
+    site = root / 'access-site'
+    site.mkdir()
+    (site / 'index.html').write_bytes(b'access site')
+    access = site / 'access.xml'
+    extension = root / 'ext/access.xml'
+    extension.write_text('''<!--#start 200 -->
+<config><vh name="access" doc_root="access-site" inherit="on" access="access.xml">
+<host>access.test</host>
+</vh></config>''', encoding='utf-8')
+    whm = '/core.whm?whm_call=reload&format=json'
+    stamp = int(time.time()) + 600
+    checks = 0
+
+    def update(content):
+        nonlocal stamp
+        access.write_text(content, encoding='utf-8')
+        stamp += 10
+        os.utime(access, (stamp, stamp))
+
+    def verify(success, expected):
+        nonlocal checks
+        whm_status, whm_body = admin.post(whm, {})
+        result = str(json.loads(whm_body)['status'])
+        native_status, native_body = admin.post('/reload', {})
+        file_status, file_body = admin.post('/reload?file=%40vh%7Caccess_access', {})
+        status, body, _ = request(front, 'GET', '/index.html', 'access.test')
+        observed = dict(state=checks + 1, whm_http=whm_status, whm_result=result,
+                        native_http=native_status, file_http=file_status, site_http=status)
+        assert whm_status == 200 and (result == '200') == success, observed
+        if not success:
+            assert result.startswith('500 configuration reload failed'), observed
+        assert native_status == (204 if success else 503), (observed, native_body[:200])
+        assert file_status == (204 if success else 503), (observed, file_body[:200])
+        assert status == expected, (observed, expected, body[:200])
+        if expected == 200:
+            assert body == b'access site', body[:200]
+        assert request(front, 'GET', '/index.html', 'fallback.test')[:2] == (200, STATIC)
+        checks += 1
+
+    verify(True, 200)
+    update('<config><request action="deny"/></config>')
+    verify(True, 403)
+    update('<config><request')
+    verify(False, 403)
+    assert b'keep its running config' in admin.server_log.read_bytes()
+    update('<config><request action="allow"/></config>')
+    verify(True, 200)
+    update('<config><request')
+    verify(False, 200)
+    update('<config><request action="deny"/></config>')
+    verify(True, 403)
+    update('<!--#stop-->')
+    verify(True, 200)
+    access.unlink()
+    access.mkdir()
+    verify(False, 200)
+    access.rmdir()
+    update('<config><request action="deny"/></config>')
+    verify(True, 403)
+    access.unlink()
+    verify(True, 200)
+    access.mkdir()
+    verify(False, 200)
+    access.rmdir()
+    # A missing access file stays registered, so a later first save is loaded.
+    update('<config><request action="deny"/></config>')
+    verify(True, 403)
+    access.unlink()
+    access.mkdir()
+    verify(False, 403)
+    access.rmdir()
+    update('<config/>')
+    verify(True, 200)
+    extension.unlink()
+    admin.submit(whm, {})
+    assert admin.post('/reload', {})[0] == 204
+    admin.submit('/core.whm?whm_call=clean_cache&format=json',
+                 {'url': 'http://access.test/index.html'})
+    print('PASS: %d access-file states, WHM/native reload results and last-known-good rules' % checks,
+          flush=True)
+    return checks
+
+
 def cycle(index, root, front, dynamic, admin, origin, proc, pool, args):
     site = ('blue', 'green')[index % 2]
     host = 'site.test:%d' % dynamic
     path = root / 'etc/vh.d/site.xml'
     stamp = int(time.time()) + index * 10
 
-    def reload(content, offset, active):
+    def reload(content, offset, active, success=True):
         if content is None:
             path.unlink()
         else:
             path.write_text(content, encoding='utf-8')
             os.utime(path, (stamp + offset, stamp + offset))
-        admin.submit('/core.whm?whm_call=reload&format=json', {})
+        admin.submit('/core.whm?whm_call=reload&format=json', {}, success=success)
         listeners = admin.result('get_listen')['listen']
         expected = [front, admin.port] + ([dynamic] if active else [])
         actual = sorted(int(item['port']) for item in listeners)
@@ -193,7 +277,7 @@ def cycle(index, root, front, dynamic, admin, origin, proc, pool, args):
 <config><vh name="site" doc_root="{site}" inherit="on"><host>site.test</host>
 <bind>{LOCAL}:{dynamic}</bind></vh></config>''', 0, True)
             if index == 0:
-                reload('<config><vh', 2, True)
+                reload('<config><vh', 2, True, success=False)
                 assert b'keep its running config' in admin.server_log.read_bytes()
             opened = snapshot(proc, admin, CLIENTS)
             assert not pending.done(), 'in-flight response ended during reload'
@@ -238,6 +322,7 @@ def run(args, root, origin):
     samples = []
     try:
         admin.wait_ready(proc)
+        access_reload_checks = check_access_reloads(root, front, admin)
         with ThreadPoolExecutor(max_workers=1) as pool:
             for index in range(WARMUP + args.cycles):
                 opened, cached_previous = cycle(index, root, front, dynamic, admin, origin, proc, pool, args)
@@ -279,6 +364,7 @@ def run(args, root, origin):
                 warmup=WARMUP, cycles=args.cycles, delay=args.delay, clients=CLIENTS, uncached=args.uncached,
                 static_requests=2 * CLIENTS * args.cycles, proxy_requests=(CLIENTS + 1) * args.cycles,
                 dynamic_requests=(1 if args.uncached else 2) * args.cycles, reloads=2 * args.cycles,
+                access_reload_checks=access_reload_checks,
                 cached_previous=sum(sample['cached_previous'] for sample in samples[1:]), idle=idle, samples=samples)
 
 

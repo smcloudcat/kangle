@@ -14,6 +14,7 @@
 using namespace std;
 std::string path;
 std::string dbname;
+static bool query_errors_supported = false;
 static const char *load_sql = "SELECT uid AS user,gid AS `group`,* FROM vhost";
 static const char* load_vh_name_sql = "SELECT name FROM vhost";
 static const char *load_black_list_sql = "SELECT ip,flags FROM black_list";
@@ -46,8 +47,9 @@ static int query(void *stmt,vh_data *data)
 {
 	KVirtualHostData *rs_data = (KVirtualHostData *)stmt;
 	KVirtualHostDataSqliteResult *rs = static_cast<KVirtualHostDataSqliteResult *>(rs_data);
-	if(!rs->next()){
-		return 0;
+	const int result = rs->step();
+	if (result != SQLITE_ROW) {
+		return result != SQLITE_DONE && query_errors_supported ? KGL_VH_QUERY_ERROR : KGL_VH_QUERY_DONE;
 	}
 	for(int i=0;i<rs->getColumnCount();i++){
 		const char *name = rs->getColumnName(i);
@@ -56,7 +58,7 @@ static int query(void *stmt,vh_data *data)
 			data->body->set_value(data->ctx,name,value);
 		}
 	}
-	return 1;
+	return KGL_VH_QUERY_ROW;
 }
 static void freeStmt(void *stmt)
 {
@@ -256,6 +258,7 @@ int initVirtualHostModule(vh_module *ctx)
 		return 0;
 	}
 	path = value;
+	query_errors_supported = ctx->vhi_version >= KGL_VH_VERSION_QUERY_ERRORS;
 	ctx->parseConfig = parseConfig;
 	ctx->createConnection = createConnection;
 	ctx->query = query;
@@ -345,10 +348,16 @@ const char *KVirtualHostDataSqliteResult::getString(unsigned columnIndex)
 }
 bool KVirtualHostDataSqliteResult::next()
 {
-	if(SQLITE_ROW == sqlite3_step(stmt)){
-		return true;
+	return step() == SQLITE_ROW;
+}
+int KVirtualHostDataSqliteResult::step()
+{
+	const int result = sqlite3_step(stmt);
+	if (result != SQLITE_ROW && result != SQLITE_DONE) {
+		fprintf(stderr, "vhs_sqlite: row read failed (%d): %s\n", result,
+			sqlite3_errmsg(sqlite3_db_handle(stmt)));
 	}
-	return false;
+	return result;
 }
 KVirtualHostSqliteConnection::KVirtualHostSqliteConnection()
 {

@@ -3,9 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0",
+    "npm": ">=10"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "run-p type-check \"build-only {@}\" --",
+    "build": "run-p type-check \"build-only -- {@}\" --",
     "preview": "vite preview",
     "build-only": "vite build",
     "type-check": "vue-tsc --build",
@@ -13,22 +17,22 @@
     "test:csrf": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "vue": "^3.5.13",
-    "vue-router": "^4.4.5"
+    "vue": "^3.5.49",
+    "vue-router": "^4.6.5"
   },
   "devDependencies": {
-    "@tsconfig/node22": "^22.0.0",
-    "@types/node": "^22.9.3",
+    "@tsconfig/node22": "^22.0.8",
+    "@types/node": "^22.20.8",
     "@vicons/fluent": "^0.13.0",
     "@vicons/ionicons4": "^0.13.0",
     "@vicons/tabler": "^0.13.0",
-    "@vitejs/plugin-vue": "^5.2.1",
-    "@vue/tsconfig": "^0.7.0",
-    "npm-run-all2": "^7.0.1",
-    "typescript": "~5.6.3",
-    "vite": "^6.0.1",
-    "vite-plugin-vue-devtools": "^7.6.5",
-    "vitest": "^3.2.7",
-    "vue-tsc": "^2.1.10"
+    "@vitejs/plugin-vue": "^6.1.2",
+    "@vue/tsconfig": "^0.9.1",
+    "npm-run-all2": "^8.0.4",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.6",
+    "vite-plugin-vue-devtools": "^8.2.1",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.5"
   }
 }

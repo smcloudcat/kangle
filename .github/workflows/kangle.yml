@@ -8,6 +8,56 @@ on:
     branches: [ "main" ]
 
 jobs:
+  windows-iocp:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      KANGLE_BUILD: ${{ github.workspace }}/build/iocp
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: prepare integration Python
+      run: python -m pip install 'h2>=3.2,<5' pyyaml
+    - name: prepare pinned native dependencies
+      run: ./tools/prepare-windows-ci.ps1 -VcpkgRoot "$env:RUNNER_TEMP/kangle-vcpkg" -Metadata "$env:KANGLE_BUILD/Testing/windows-sdk.json"
+    - name: standalone release gate regressions
+      run: |
+        python -B -X utf8 test/ci_release_gate_regression.py
+        if ($LASTEXITCODE -ne 0) { throw 'Release gate negative controls failed' }
+        python -B -X utf8 test/source_inventory_regression.py
+        if ($LASTEXITCODE -ne 0) { throw 'Source inventory negative controls failed' }
+    - name: verify clean recursive source
+      run: python -B -X utf8 tools/source_inventory.py --source . --require-clean --output "$env:KANGLE_BUILD/Testing/source.json"
+    - name: complete IOCP build and release acceptance
+      run: |
+        $openssl = Join-Path (Split-Path (Get-Command git.exe).Source -Parent) '../usr/bin/openssl.exe'
+        if (!(Test-Path -LiteralPath $openssl -PathType Leaf)) { throw 'Git for Windows OpenSSL CLI is required' }
+        ./build-windows.ps1 -BuildDirectory "$env:KANGLE_BUILD" -DependencyRoot "$env:RUNNER_TEMP/kangle-vcpkg/installed/x64-windows-static-md" -SQLiteProvider BUNDLED -PythonExecutable (Get-Command python.exe).Source -OpenSSLExecutable $openssl -PortableServices
+    - name: installed package reinstall and startup acceptance
+      run: |
+        python -B -X utf8 test/install_rollback_regression.py "$env:KANGLE_BUILD/install" --selector iocp 2>&1 | Tee-Object -FilePath "$env:KANGLE_BUILD/Testing/installed-package.log"
+        if ($LASTEXITCODE -ne 0) { throw 'Installed package acceptance failed' }
+    - name: verify source after IOCP acceptance
+      run: python -B -X utf8 tools/source_inventory.py --source . --require-clean --output "$env:KANGLE_BUILD/Testing/source-after.json"
+    - name: retain IOCP release evidence
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: kangle-iocp-release
+        path: |
+          ${{ env.KANGLE_BUILD }}/Testing/
+          ${{ env.KANGLE_BUILD }}/install/
+        if-no-files-found: error
+        retention-days: 7
+
   windows-asan:
     runs-on: windows-latest
     steps:
@@ -39,21 +89,47 @@ jobs:
         cache-dependency-path: console/package-lock.json
     - name: install locked frontend dependencies
       run: npm --prefix console ci --no-audit --no-fund
+    - name: audit locked frontend dependencies
+      run: npm --prefix console audit --package-lock-only --ignore-scripts --audit-level=low --registry=https://registry.npmjs.org
     - name: frontend type checks and component regressions
       run: |
         npm --prefix console run type-check -- --force
         npm --prefix console test
     - name: isolated production frontend build
-      run: npm --prefix console run build-only -- --outDir ../build/console
+      run: npm --prefix console run build -- --outDir ../build/console
+    - name: frontend dependency inventory
+      run: npm --prefix console sbom --sbom-format cyclonedx > build/console-sbom.cdx.json
+    - name: retain frontend build and dependency inventory
+      uses: actions/upload-artifact@v4
+      with:
+        name: kangle-console
+        path: |
+          build/console/
+          build/console-sbom.cdx.json
+        if-no-files-found: error
+        retention-days: 7
 
   build:
-
+    name: Linux ${{ matrix.selector }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - selector: epoll
+          runtime: epoll
+          iouring: 'OFF'
+          sqlite: BUNDLED
+        - selector: io_uring
+          runtime: iouring
+          iouring: 'ON'
+          sqlite: SYSTEM
     env:
       # Match build-windows.ps1 for both builds: kasync still declares CMake 2.8.
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       # An output forced back to the source tree's build/ must fail CI.
-      KANGLE_BUILD: ${{ github.workspace }}/build/io_uring
+      KANGLE_BUILD: ${{ github.workspace }}/build/${{ matrix.selector }}
 
     steps:
     - uses: actions/checkout@v4
@@ -74,9 +150,13 @@ jobs:
         "$RUNNER_TEMP/kangle-test-venv/bin/python" -m pip install 'h2>=3.2,<5'
     - name: submodule
       run: git submodule update --init --recursive
+    - name: verify clean recursive source
+      run: python3 -B tools/source_inventory.py --source . --require-clean --output "$KANGLE_BUILD/Testing/source.json"
     - name: standalone safety regressions
       run: |
         python3 -B test/ci_dependency_order_regression.py
+        python3 -B test/ci_release_gate_regression.py
+        python3 -B test/source_inventory_regression.py
         python3 test/bootstrap_credentials_regression.py
         python3 test/kfile_log_regression.py
         python3 test/manage_security_regression.py
@@ -98,9 +178,11 @@ jobs:
         g++ -std=c++11 -Wall -Wextra -Werror test/dav_put_file_regression.cpp -o /tmp/dav_put_file_regression
         /tmp/dav_put_file_regression
     - name: cmake
-      run: cmake -S . -B "$KANGLE_BUILD" -DLINUX_IOURING=ON -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
+      run: cmake -S . -B "$KANGLE_BUILD" -DLINUX_IOURING=${{ matrix.iouring }} -DKANGLE_SQLITE_PROVIDER=${{ matrix.sqlite }} -DENABLE_BROTLI=1 -DKANGLE_ENABLE_HTTP_PROTOCOL_TESTS=ON -DKANGLE_ENABLE_LEGACY_GO_TESTS=ON -DPython3_EXECUTABLE="$RUNNER_TEMP/kangle-test-venv/bin/python"
     - name: make
       run: cmake --build "$KANGLE_BUILD" --parallel 2
+    - name: native dependency inventory
+      run: python3 -B tools/native_dependency_inventory.py --binary "$KANGLE_BUILD/kangle" --build-metadata "$KANGLE_BUILD/native-build-.json" --output "$KANGLE_BUILD/Testing/native-dependencies.json"
     - name: management Host service regressions
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/manage_host_service_regression.py "$KANGLE_BUILD/kangle"'
     - name: management CSRF service regressions
@@ -120,10 +202,16 @@ jobs:
     - name: request budget regression
       run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/request_budget_regression.py "$KANGLE_BUILD/kangle"'
     - name: required release regressions and clean install
-      run: python3 -B test/ci_release_regression.py "$KANGLE_BUILD"
+      run: python3 -B test/ci_release_regression.py "$KANGLE_BUILD" --selector "${{ matrix.runtime }}"
+    - name: stage native release package
+      run: cmake --install "$KANGLE_BUILD" --prefix "$KANGLE_BUILD/install"
+    - name: installed package reinstall and startup acceptance
+      shell: bash
+      run: '"$RUNNER_TEMP/kangle-test-venv/bin/python" -B test/install_rollback_regression.py "$KANGLE_BUILD/install" --selector "${{ matrix.runtime }}" 2>&1 | tee "$KANGLE_BUILD/Testing/installed-package.log"'
     - name: isolated epoll and settings recovery regressions
+      if: matrix.selector == 'epoll'
       run: |
-        cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults" -DCMAKE_BUILD_TYPE=Release -DENABLE_BROTLI=ON -DKANGLE_RECOVERY_BINARY="$KANGLE_BUILD/kangle"
+        cmake -S test/settings_faults -B "$RUNNER_TEMP/settings-faults" -DCMAKE_BUILD_TYPE=Release -DKANGLE_SQLITE_PROVIDER=BUNDLED -DENABLE_BROTLI=ON -DKANGLE_RECOVERY_BINARY="$KANGLE_BUILD/kangle"
         cmake --build "$RUNNER_TEMP/settings-faults" --target kangle --parallel 2
         ctest --test-dir "$RUNNER_TEMP/settings-faults" --no-tests=error --output-on-failure --output-junit "$KANGLE_BUILD/Testing/settings-faults.xml"
     - name: internal download integrity regressions
@@ -133,12 +221,16 @@ jobs:
       run: ctest --test-dir "$KANGLE_BUILD" --no-tests=error --output-on-failure -R '^test_kangle($|_http_protocol$)'
     - name: isolated legacy Go integration regressions
       run: ctest --test-dir "$KANGLE_BUILD" --no-tests=error --output-on-failure -R '^test_kangle_legacy_go$'
+    - name: verify source after native acceptance
+      run: python3 -B tools/source_inventory.py --source . --require-clean --output "$KANGLE_BUILD/Testing/source-after.json"
     - name: retain service regression diagnostics
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: kangle-service-regressions
-        path: ${{ env.KANGLE_BUILD }}/Testing/
+        name: kangle-${{ matrix.selector }}-service-regressions
+        path: |
+          ${{ env.KANGLE_BUILD }}/Testing/
+          ${{ env.KANGLE_BUILD }}/install/
         if-no-files-found: ignore
         retention-days: 7
 

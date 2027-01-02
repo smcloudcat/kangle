@@ -238,33 +238,7 @@ list(APPEND KANGLE_INCLUDE_DIR ${KHTTPD_INCLUDE_DIR})
 list(APPEND KANGLE_LIBS ${KHTTPD_LIBS})
 
 ############## sqlite3 ################
-if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(KANGLE_SQLITE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/deps/sqlite" CACHE PATH
-        "Windows x64 shared SQLite SDK")
-endif()
-# The config file is tracked but the SDK payload next to it is not, so a fresh
-# clone must not take this branch: it would load an imported target whose
-# INTERFACE_INCLUDE_DIRECTORIES point at a directory that does not exist.  Require
-# the header as well and let the third_party fallback below handle a bare clone.
-if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND EXISTS "${KANGLE_SQLITE_ROOT}/SQLite3Config.cmake" AND EXISTS "${KANGLE_SQLITE_ROOT}/include/sqlite3.h")
-    set(SQLite3_DIR "${KANGLE_SQLITE_ROOT}")
-    find_package(SQLite3 CONFIG REQUIRED)
-    set(KANGLE_SHARED_SQLITE ON)
-else()
-    find_package(SQLite3)
-endif()
-if (SQLite3_FOUND)
-    list(APPEND KANGLE_LIBS SQLite::SQLite3)
-    set(SQLITE3_LIB SQLite::SQLite3)
-else()
-    add_library(sqlite3 STATIC  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite/sqlite3.c)
-    if (NOT(CMAKE_SYSTEM_NAME MATCHES "Windows"))
-        target_compile_options(sqlite3 PUBLIC -fPIC)
-    endif()
-    target_include_directories(sqlite3 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite)
-    list(APPEND KANGLE_LIBS sqlite3)
-    set(SQLITE3_LIB sqlite3)
-endif()
+include(cmake/KangleSQLite.cmake)
 ########### jemalloc #################
 if (ENABLE_JEMALLOC)
 	list(APPEND KANGLE_LIBS jemalloc)
@@ -282,6 +256,8 @@ if(EXISTS "${KANGLE_DIR}/include/global.h")
         "include/global.h.in.")
 endif()
 configure_file(${KANGLE_DIR}/include/global.h.in ${CMAKE_CURRENT_BINARY_DIR}/include/global.h @ONLY)
+configure_file(${KANGLE_DIR}/include/KNativeBuild.h.in
+    ${CMAKE_CURRENT_BINARY_DIR}/include/KNativeBuild.h @ONLY)
 add_executable(kangle ${KANGLE_SOURCE_FILES} ${KHTTPD_INCLUDE_FILES})
 if (WIN32)
 	# cron.dll finds these with GetProcAddress, as cron.so does with dlsym.
@@ -294,13 +270,6 @@ if (NOT (CMAKE_SYSTEM_NAME MATCHES "Windows"))
 endif()
 #message(STATUS "kangle link libs ${KANGLE_LIBS} http_libs ${KHTTPD_LIBS} ${KASYNC_LIBS}")
 target_link_libraries(kangle ${KANGLE_LIBS})
-# FindSQLite3 may expose an UNKNOWN imported .lib target on Windows.  Its
-# TARGET_FILE is then the import library, not the runtime DLL.
-if(WIN32 AND SQLite3_FOUND AND EXISTS "${KANGLE_SQLITE_ROOT}/bin/sqlite3.dll")
-    set(KANGLE_SQLITE_RUNTIME "${KANGLE_SQLITE_ROOT}/bin/sqlite3.dll")
-elseif(KANGLE_SHARED_SQLITE)
-    set(KANGLE_SQLITE_RUNTIME "$<TARGET_FILE:SQLite::SQLite3>")
-endif()
 if(KANGLE_SQLITE_RUNTIME)
     add_custom_command(TARGET kangle POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -308,6 +277,7 @@ if(KANGLE_SQLITE_RUNTIME)
         VERBATIM)
     install(FILES "${KANGLE_SQLITE_RUNTIME}" DESTINATION bin)
 endif()
+include(cmake/KangleNativeInventory.cmake)
 if (NOT HTTP_PROXY) 
     add_executable(extworker ${EXTWORKER_SOURCE_FILES})
     add_library(vhs_sqlite MODULE  ${VHS_SQLITE_SOURCE_FILES})
@@ -358,6 +328,47 @@ if (BUILD_TESTING)
         find_package(Python3 3.7 REQUIRED COMPONENTS Interpreter)
         set(PYTHON_EXECUTABLE "${Python3_EXECUTABLE}")
     endif()
+    add_test(NAME native_dependencies
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/native_dependencies_regression.py"
+            "$<TARGET_FILE:kangle>" "${CMAKE_CURRENT_BINARY_DIR}/native-build-$<CONFIG>.json")
+    set_tests_properties(native_dependencies PROPERTIES TIMEOUT 60 LABELS "unit;dependencies")
+    add_test(NAME sqlite_provider
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/sqlite_provider_regression.py"
+            --cmake "${CMAKE_COMMAND}")
+    set_tests_properties(sqlite_provider PROPERTIES TIMEOUT 300 LABELS "integration;dependencies")
+    add_executable(config_file_security_regression_test test/config_file_security_fixture.cpp)
+    target_include_directories(config_file_security_regression_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    if (WIN32)
+        target_link_libraries(config_file_security_regression_test advapi32)
+        target_compile_definitions(config_file_security_regression_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_test(NAME config_file_security
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/config_file_security_regression.py"
+            "$<TARGET_FILE:config_file_security_regression_test>")
+    set_tests_properties(config_file_security PROPERTIES TIMEOUT 45 LABELS "unit;config;security")
+    add_test(NAME config_permissions
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/config_permissions_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(config_permissions PROPERTIES TIMEOUT 90 LABELS "integration;config;security")
+    add_executable(request_rate_regression_test test/request_rate_regression.cpp src/KRequestRate.cpp)
+    target_include_directories(request_rate_regression_test PRIVATE ${KANGLE_INCLUDE_DIR})
+    target_link_libraries(request_rate_regression_test ${KANGLE_LIBS})
+    target_compile_definitions(request_rate_regression_test PRIVATE kgl_monotonic_msec=kangle_test_rate_msec)
+    add_test(NAME request_rate_core COMMAND request_rate_regression_test)
+    set_tests_properties(request_rate_core PROPERTIES TIMEOUT 30 LABELS "unit;rate;security")
+    add_executable(header_clock_regression_test test/header_clock_regression.cpp)
+    target_include_directories(header_clock_regression_test PRIVATE ${KANGLE_INCLUDE_DIR})
+    target_link_libraries(header_clock_regression_test khttpd)
+    target_compile_definitions(header_clock_regression_test PRIVATE kgl_monotonic_msec=kangle_test_header_msec)
+    if (WIN32)
+        target_compile_definitions(header_clock_regression_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_test(NAME header_clock_core COMMAND header_clock_regression_test)
+    set_tests_properties(header_clock_core PROPERTIES TIMEOUT 30 LABELS "unit;http;timeout;clock")
+    add_test(NAME manage_rate
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/manage_rate_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(manage_rate PROPERTIES TIMEOUT 60 LABELS "integration;rate;security")
     add_test(NAME manage_refusal_classifier
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/manage_form_csrf_regression.py" --selftest)
     set_tests_properties(manage_refusal_classifier PROPERTIES TIMEOUT 15 LABELS "unit")
@@ -369,6 +380,10 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/config_roundtrip_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(config_roundtrip PROPERTIES TIMEOUT 90 LABELS "integration;config")
+    add_test(NAME settings_transaction
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/settings_transaction_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(settings_transaction PROPERTIES TIMEOUT 90 LABELS "integration;config")
     add_test(NAME connection_list_limit
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/connection_list_limit_regression.py"
             "$<TARGET_FILE:kangle>")
@@ -398,6 +413,10 @@ if (BUILD_TESTING)
             COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/socket_clock_regression.py"
                 ${KANGLE_CLOCK_TEST_ARGS})
         set_tests_properties(socket_clock_regression PROPERTIES TIMEOUT 100 LABELS "unit;linux;clock")
+        add_test(NAME header_clock
+            COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/header_clock_regression.py"
+                "$<TARGET_FILE:kangle>" --cc "${CMAKE_C_COMPILER}")
+        set_tests_properties(header_clock PROPERTIES TIMEOUT 150 LABELS "integration;linux;http;timeout;clock;long")
         add_test(NAME idle_reclaim
             COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/idle_reclaim_regression.py" "$<TARGET_FILE:kangle>")
         set_tests_properties(idle_reclaim PROPERTIES TIMEOUT 90 LABELS "integration")
@@ -435,6 +454,13 @@ if (BUILD_TESTING)
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/header_read_timeout_regression.py"
             "$<TARGET_FILE:kangle>")
     set_tests_properties(header_read_timeout PROPERTIES TIMEOUT 180 LABELS "integration")
+    add_test(NAME header_read_deadline
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/header_read_deadline_regression.py"
+            "$<TARGET_FILE:kangle>")
+    set_tests_properties(header_read_deadline PROPERTIES TIMEOUT 120 LABELS "integration;http;timeout;long")
+    add_test(NAME header_timeout_observer
+        COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/header_timeout_observer_regression.py")
+    set_tests_properties(header_timeout_observer PROPERTIES TIMEOUT 30 LABELS "unit;http;timeout")
     add_test(NAME header_field_limits
         COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test/header_field_limits_regression.py"
             "$<TARGET_FILE:kangle>")
@@ -449,6 +475,30 @@ if (BUILD_TESTING)
             "$<TARGET_FILE:kangle>")
     set_tests_properties(queue_budget PROPERTIES TIMEOUT 180 LABELS "integration")
     if (NOT HTTP_PROXY)
+        add_executable(vhs_sqlite_result_regression_test
+            test/vhs_sqlite_result_regression.cpp module/vhs_sqlite/vhs_sqlite.cpp)
+        target_include_directories(vhs_sqlite_result_regression_test PRIVATE
+            ${KANGLE_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/module/vhs_sqlite)
+        target_link_libraries(vhs_sqlite_result_regression_test ${SQLITE3_LIB})
+        add_test(NAME vhs_sqlite_results COMMAND vhs_sqlite_result_regression_test)
+        set_tests_properties(vhs_sqlite_results PROPERTIES TIMEOUT 30 LABELS "unit;database")
+        # Only this uninstalled module has a fault adapter; the release module
+        # and server do not inspect the test environment variable.
+        add_library(vhs_sqlite_fault_fixture MODULE
+            module/vhs_sqlite/vhs_sqlite.cpp test/vhs_sqlite_fault_fixture.cpp)
+        if (WIN32)
+            target_sources(vhs_sqlite_fault_fixture PRIVATE test/vhs_sqlite_fault_fixture.def)
+            target_compile_definitions(vhs_sqlite_fault_fixture PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        set_property(TARGET vhs_sqlite_fault_fixture PROPERTY PREFIX "")
+        target_include_directories(vhs_sqlite_fault_fixture PRIVATE ${KANGLE_INCLUDE_DIR})
+        target_compile_definitions(vhs_sqlite_fault_fixture PRIVATE
+            sqlite3_step=kangle_test_sqlite_step)
+        target_link_libraries(vhs_sqlite_fault_fixture ${SQLITE3_LIB})
+        add_test(NAME vhs_sqlite_reload
+            COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/vhs_sqlite_reload_regression.py"
+                "$<TARGET_FILE:kangle>" "$<TARGET_FILE:vhs_sqlite_fault_fixture>")
+        set_tests_properties(vhs_sqlite_reload PROPERTIES TIMEOUT 120 LABELS "integration;database;reload")
         add_test(NAME startup_ready
             COMMAND "${PYTHON_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test/startup_ready_regression.py"
                 "$<TARGET_FILE:kangle>")

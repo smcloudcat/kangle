@@ -1,0 +1,25 @@
+# These paths describe this build, not a relocatable installed dependency list.
+function(kangle_json_string output value)
+    string(REPLACE "\\" "\\\\" value "${value}")
+    string(REPLACE "\"" "\\\"" value "${value}")
+    string(REPLACE "\n" "\\n" value "${value}")
+    string(REPLACE "\r" "\\r" value "${value}")
+    string(REPLACE "\t" "\\t" value "${value}")
+    set(${output} "\"${value}\"" PARENT_SCOPE)
+endfunction()
+
+kangle_json_string(KANGLE_INVENTORY_HEADER "${KANGLE_SQLITE_HEADER}")
+kangle_json_string(KANGLE_INVENTORY_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}")
+kangle_json_string(KANGLE_INVENTORY_PROVIDER "${KANGLE_SQLITE_ORIGIN}")
+# TARGET_LINKER_FILE is the Windows import library; TARGET_FILE is the DLL.
+set(KANGLE_INVENTORY_LIBRARY "$<TARGET_FILE:${SQLITE3_LIB}>")
+if(KANGLE_SQLITE_RUNTIME)
+    set(KANGLE_INVENTORY_LIBRARY "${KANGLE_SQLITE_RUNTIME}")
+endif()
+kangle_json_string(KANGLE_INVENTORY_LIBRARY "${KANGLE_INVENTORY_LIBRARY}")
+set(KANGLE_INVENTORY_MODULE "null")
+if(NOT HTTP_PROXY)
+    kangle_json_string(KANGLE_INVENTORY_MODULE "$<TARGET_FILE:vhs_sqlite>")
+endif()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/native-build-$<CONFIG>.json" CONTENT
+"{\n  \"schema_version\": 1,\n  \"configuration\": \"$<CONFIG>\",\n  \"source_directory\": ${KANGLE_INVENTORY_SOURCE},\n  \"binary\": \"$<TARGET_FILE:kangle>\",\n  \"vhs_sqlite_module\": ${KANGLE_INVENTORY_MODULE},\n  \"sqlite\": {\n    \"provider\": ${KANGLE_INVENTORY_PROVIDER},\n    \"header\": ${KANGLE_INVENTORY_HEADER},\n    \"library\": ${KANGLE_INVENTORY_LIBRARY}\n  }\n}\n")

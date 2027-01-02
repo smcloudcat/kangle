@@ -90,6 +90,9 @@
 #include "KHttpServer.h"
 #include "HttpFiber.h"
 #include "KSimulateRequest.h"
+#include "KNativeDependencies.h"
+#include "KNativeBuild.h"
+#include <sqlite3.h>
 
 //void flush_net_request(time_t now_time);
 
@@ -851,6 +854,8 @@ static int Usage(bool only_version = false) {
 	printf("build time: " __DATE__ " " __TIME__ "\n");
 	printf("async event: %s %s\n", selector_manager_event_name(), kfiber_powered_by());
 	printf("pcre version: %s\n", kgl_pcre_version().c_str());
+	printf("sqlite version: %s (headers %s, provider %s)\n",
+		sqlite3_libversion(), SQLITE_VERSION, KANGLE_SQLITE_ORIGIN);
 #ifdef KSOCKET_SSL
 	printf("openssl version: %s\n", SSLeay_version(SSLEAY_VERSION));
 #endif
@@ -867,6 +872,7 @@ static int Usage(bool only_version = false) {
 			"   [-z [disk_dir]]  create disk cache directory\n"
 #endif
 			"   [-v --version]   show program version\n"
+			"   [--dependencies] print native dependency versions as JSON\n"
 #ifndef _WIN32
 			"   [-q]             shutdown\n"
 			"   [-n]             start program not in daemon\n"
@@ -1392,6 +1398,10 @@ void StopAll() {
 }
 
 int main(int argc, char** argv) {
+	// Inventory must not create paths, inspect credentials or signal a service.
+	if (argc == 2 && strcmp(argv[1], "--dependencies") == 0) {
+		return print_native_dependencies();
+	}
 #ifdef _WIN32
 	CoInitializeEx(NULL, COINIT_MULTITHREADED);
 #endif

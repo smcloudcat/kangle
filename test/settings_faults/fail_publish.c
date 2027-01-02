@@ -21,6 +21,10 @@ int __wrap_rename(const char *from, const char *to) {
         return __real_rename(from, to);
     }
     ++replaces;
+    if (!strcmp(fault, "replace")) {
+        errno = EIO;
+        return -1;
+    }
     if (replaces >= 2 && !strcmp(fault, "undo")) {
         errno = EIO;
         return -1;

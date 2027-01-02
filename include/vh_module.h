@@ -13,6 +13,12 @@ extern "C" {
 		kgl_config_body_f *body;
 		kgl_config_node_f *node;		
 	};
+#define KGL_VH_VERSION_QUERY_ERRORS 3
+	enum kgl_vh_query_result {
+		KGL_VH_QUERY_ERROR = -1,
+		KGL_VH_QUERY_DONE = 0,
+		KGL_VH_QUERY_ROW = 1
+	};
 	struct vh_module
 	{
 		int cbsize;
@@ -24,7 +30,9 @@ extern "C" {
 		int (*parseConfig)(vh_data *data);
 		//建立连接
 		kgl_vh_connection (* createConnection)();
-		//查询操作,data作为输出参数
+		// Positive: row, zero: end. Negative: read error, only when the host
+		// advertises vhi_version >= KGL_VH_VERSION_QUERY_ERRORS. Older hosts
+		// interpret every nonzero result as a row; never return errors to them.
 		int (*query)(kgl_vh_stmt stmt,vh_data *data);
 		void (*freeStmt)(kgl_vh_stmt stmt);
 		void (*freeConnection)(kgl_vh_connection cn);

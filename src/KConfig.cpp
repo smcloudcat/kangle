@@ -36,6 +36,7 @@
 #include "KConfigTree.h"
 #include "KHttpManage.h"
 #include "KDefer.h"
+#include "extern.h"
 #include "KDsoExtendManage.h"
 #ifdef _WIN32
 #include <direct.h>
@@ -341,8 +342,8 @@ static bool on_begin_parse(kconfig::KConfigFile* file, khttpd::KXmlNode* node) {
 				vh_database = kconfig::find_child(vhs->get_first(), _KS("vh_database"));
 			}
 		}
-		if (vh_database) {
-			vhd.parse_config(vh_database->get_first());
+		if (vh_database && !vhd.parse_config(vh_database->get_first())) {
+			return false;
 		}
 	}
 #ifdef KSOCKET_SSL
@@ -634,6 +635,10 @@ int do_config_thread(void* first_time, int argc) {
 		load_lang();
 	}
 	bool loaded = kconfig::reload();
+	if (first_time && !loaded) {
+		klog(KLOG_ERR, "initial configuration load failed; refusing startup\n");
+		fatal_exit(EXIT_FAILURE);
+	}
 	if (first_time && loaded) {
 		// All configuration sources and initial callbacks must finish before
 		// another selector can dispatch the first request to a virtual host.

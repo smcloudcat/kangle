@@ -337,35 +337,34 @@ static bool protect_admin_credential(KXmlAttribute& attr, int auth_type) {
 	attr.emplace("crypt", KString("sha256"));
 	return true;
 }
-bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
-	auto admin_passwd = url->attribute["password"];
+static bool settings_result(kconfig::KConfigResult result, const char* name, KString& err_msg, bool* conflict) {
+	if (result == kconfig::KConfigResult::Success) return true;
+	if (result == kconfig::KConfigResult::ErrSettingsConflict) {
+		if (conflict) *conflict = true;
+		err_msg = "configuration changed; reload the latest settings before saving";
+		return false;
+	}
+	KStringBuf message;
+	message << "failed to save " << name << " configuration";
+	if (result == kconfig::KConfigResult::ErrPartialSave) {
+		message << "; partial save: check configuration files and restart for recovery";
+	}
+	err_msg = message.str();
+	return false;
+}
+bool changeAdminPassword(KUrlValue* url, KString& errMsg, bool* conflict) {
+	auto lock = kconfig::lock();
+	auto admin_passwd = url->get("password");
+	KXmlAttribute policy;
+	int current_auth;
+	KString current_user;
+	conf.admin_lock.Lock();
+	current_auth = conf.auth_type;
+	current_user = conf.admin_user;
+	conf.admin_lock.Unlock();
 	if (admin_passwd.empty()) {
-		// The console config form may update the non-secret management policy
-		// without forcing a password rotation. kconfig::update replaces the
-		// whole attribute set, so start from the stored node and only override
-		// what the form actually sent; otherwise the credentials are erased.
-		KXmlAttribute policy;
-		int current_auth = 0;
-		conf.admin_lock.Lock();
-		policy.emplace("user", conf.admin_user);
-		policy.emplace("password", conf.admin_passwd);
-		policy.emplace("auth_type", KHttpAuth::buildType(conf.auth_type));
-		policy.emplace("crypt", buildCryptType(conf.passwd_crypt));
-		current_auth = conf.auth_type;
-		KString current_ips, current_hosts;
-		for (size_t i = 0; i < conf.admin_ips.size(); i++) {
-			if (i > 0) current_ips += "|";
-			current_ips += conf.admin_ips[i];
-		}
-		for (size_t i = 0; i < conf.manage_host.size(); i++) {
-			if (i > 0) current_hosts += "|";
-			current_hosts += conf.manage_host[i];
-		}
-		conf.admin_lock.Unlock();
-		policy.emplace("admin_ips", current_ips);
-		policy.emplace("manage_host", current_hosts);
-		// Refuse only an actual credential change: the form round-trips the
-		// displayed values, and those must not need a password.
+		// An empty password edits policy only. Merge into the stored node so
+		// credentials and fields outside this form remain untouched.
 		auto type_it = url->attribute.find(KString("auth_type"));
 		if (type_it != url->attribute.end() &&
 			KHttpAuth::parseType(type_it->second.c_str()) != current_auth) {
@@ -374,57 +373,26 @@ bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 		}
 		auto user_it = url->attribute.find(KString("user"));
 		if (user_it != url->attribute.end() && !user_it->second.empty() &&
-			strcmp(user_it->second.c_str(), policy["user"].c_str()) != 0) {
+			strcmp(user_it->second.c_str(), current_user.c_str()) != 0) {
 			errMsg = "changing admin user or auth_type requires an admin password";
 			return false;
 		}
-		auto ips_it = url->attribute.find(KString("admin_ips"));
-		auto policy_host = url->attribute.find(KString("manage_host"));
-		if (ips_it == url->attribute.end() && policy_host == url->attribute.end()) {
-			// Nothing to change: refuse instead of rewriting the node unchanged.
+		if (!url->getx("admin_ips") && !url->getx("manage_host")) {
 			errMsg = "an admin password or management policy must be set";
 			return false;
 		}
-		if (ips_it != url->attribute.end()) {
-			policy.erase(KString("admin_ips"));
-			policy.emplace("admin_ips", ips_it->second);
-		}
-		if (policy_host != url->attribute.end()) {
-			std::vector<KString> hosts;
-			if (!parseManageHostList(policy_host->second, hosts)) {
-				errMsg = "manage_host accepts only host names or addresses, optionally followed by :port";
-				return false;
-			}
-			KString normalized;
-			for (size_t i = 0; i < hosts.size(); i++) {
-				if (i > 0) {
-					normalized += "|";
-				}
-				normalized += hosts[i];
-			}
-			policy.erase(KString("manage_host"));
-			policy.emplace("manage_host", normalized);
-		}
-		if (kconfig::update("admin"_CS, 0, nullptr, &policy,
-			kconfig::EvUpdate | kconfig::FlagCreate) != kconfig::KConfigResult::Success) {
-			errMsg = "failed to save administrator configuration";
+	} else {
+		if (!url->get("user").empty()) policy.emplace("user", url->get("user"));
+		auto auth_name = url->getx("auth_type");
+		int target_auth = auth_name && *auth_name ? KHttpAuth::parseType(auth_name) : current_auth;
+		if (auth_name && *auth_name) policy.emplace("auth_type", KHttpAuth::buildType(target_auth));
+		policy.emplace("password", admin_passwd);
+		if (!protect_admin_credential(policy, target_auth)) {
+			errMsg = "refusing to store the administrator password without a salted hash";
 			return false;
 		}
-		return true;
 	}
-	// A password is present: preserve the existing credential update path.
-	int target_auth_type;
-	{
-		auto at_it = url->attribute.find(KString("auth_type"));
-		conf.admin_lock.Lock();
-		target_auth_type = (at_it != url->attribute.end() && !at_it->second.empty()) ?
-			KHttpAuth::parseType(at_it->second.c_str()) : conf.auth_type;
-		conf.admin_lock.Unlock();
-	}
-	if (!protect_admin_credential(url->attribute, target_auth_type)) {
-		errMsg = "refusing to store the administrator password without a salted hash";
-		return false;
-	}
+	if (auto ips = url->getx("admin_ips")) policy.emplace("admin_ips", ips);
 	auto host_it = url->attribute.find(KString("manage_host"));
 	if (host_it != url->attribute.end()) {
 		std::vector<KString> hosts;
@@ -432,22 +400,20 @@ bool changeAdminPassword(KUrlValue* url, KString& errMsg) {
 			errMsg = "manage_host accepts only host names or addresses, optionally followed by :port";
 			return false;
 		}
-		KString normalized;
+		KString normalized = "";
 		for (size_t i = 0; i < hosts.size(); i++) {
 			if (i > 0) {
 				normalized += "|";
 			}
 			normalized += hosts[i];
 		}
-		(*host_it).second = normalized;
+		policy.emplace("manage_host", normalized);
 	}
-	if (kconfig::update("admin"_CS, 0, nullptr, &url->attribute,
-		kconfig::EvUpdate | kconfig::FlagCreate) != kconfig::KConfigResult::Success) {
-		errMsg = "failed to save administrator configuration";
-		return false;
-	}
-	// The installation-time password has been replaced; stop asking for a rotation.
-	kconfig::clear_admin_initial_password();
+	auto node = kconfig::new_xml("admin"_CS);
+	node->attributes().swap(policy);
+	if (!settings_result(kconfig::update_settings_locked(6, url->getx("config_revision"), { node }),
+		"administrator", errMsg, conflict)) return false;
+	if (!admin_passwd.empty()) kconfig::clear_admin_initial_password();
 	return true;
 }
 static bool manage_command_requires_post(const KString& cmd) {
@@ -908,32 +874,22 @@ KString KHttpManage::render_config() {
 	conf.admin_lock.Unlock();
 	return s.str();
 }
-bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* conflict) {
-	auto checked_update = [&err_msg, conflict](kconfig::KConfigResult result, const char* name) {
-		if (result == kconfig::KConfigResult::Success) {
-			return true;
-		}
-		if (result == kconfig::KConfigResult::ErrSettingsConflict) {
-			if (conflict) *conflict = true;
-			err_msg = "configuration changed; reload the latest settings before saving";
-			return false;
-		}
-		KStringBuf message;
-		message << "failed to save " << name << " configuration";
-		if (result == kconfig::KConfigResult::ErrPartialSave) {
-			message << "; partial save: check configuration files and restart for recovery";
-		}
-		err_msg = message.str();
-		return false;
-	};
+bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* conflict, bool native_form) {
 	std::vector<khttpd::KSafeXmlNode> changes;
 	auto save_settings = [&](const char* name) {
-		return checked_update(kconfig::update_settings_locked(item, uv.getx("config_revision"), changes), name);
+		return settings_result(kconfig::update_settings_locked(item, uv.getx("config_revision"), changes), name, err_msg, conflict);
 	};
 	auto attributes = [&changes](const kgl_ref_str_t& key, KXmlAttribute& fields) {
 		if (fields.empty()) return;
 		auto node = kconfig::new_xml(key);
 		node->attributes().swap(fields);
+		changes.push_back(std::move(node));
+	};
+	auto flag = [&changes, &uv, native_form](const kgl_ref_str_t& key) {
+		auto value = uv.getx(key.data);
+		if (!value && !native_form) return;
+		auto node = kconfig::new_xml(key);
+		node->get_first()->set_text(value ? KString(value) : KString("0"));
 		changes.push_back(std::move(node));
 	};
 	auto text = [&changes, &uv](const kgl_ref_str_t& key) {
@@ -965,20 +921,33 @@ bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* c
 			kconfig::set_need_reboot();
 		}
 	} else if (item == 1) {
-		if (!checked_update(kconfig::update("cache"_CS, 0, nullptr, &uv.attribute,
-			kconfig::EvUpdate | kconfig::FlagCreate), "cache")) return false;
+		KXmlAttribute attr;
+		for (auto key : { "default", "memory", "max_cache_size", "refresh_time" }) {
+			if (uv.getx(key)) attr.emplace(key, uv.get(key));
+		}
+#ifdef ENABLE_DISK_CACHE
+		for (auto key : { "disk", "disk_dir", "disk_work_time", "max_bigobj_size" }) {
+			if (uv.getx(key)) attr.emplace(key, uv.get(key));
+		}
+#ifdef ENABLE_BIG_OBJECT_206
+		if (uv.getx("cache_part") || native_form) attr.emplace("cache_part", uv.getx("cache_part") ? uv.get("cache_part") : "0");
+#endif
+#endif
+		attributes("cache"_CS, attr);
+		auto lock = kconfig::lock();
+		return save_settings("cache");
 	} else if (item == 2) {
-		auto v = uv.remove("access_log"_CS);
-		if (!checked_update(kconfig::update("access_log"_CS, 0, &v, nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "access log")) return false;
-		v = uv.remove("access_log_handle"_CS);
-		if (!checked_update(kconfig::update("access_log_handle"_CS, 0, &v, nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "access log handler")) return false;
-		v = uv.remove("log_handle_concurrent"_CS);
-		if (!checked_update(kconfig::update("log_handle_concurrent"_CS, 0, &v, nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "concurrent log handler")) return false;
-		if (!checked_update(kconfig::update("log"_CS, 0, nullptr, &uv.attribute,
-			kconfig::EvUpdate | kconfig::FlagCreate), "log")) return false;
+		text("access_log"_CS);
+		text("access_log_handle"_CS);
+		text("log_handle_concurrent"_CS);
+		KXmlAttribute attr;
+		for (auto key : { "rotate_time", "rotate_size", "error_rotate_size", "level", "logs_day", "logs_size", "radio" }) {
+			if (uv.getx(key)) attr.emplace(key, uv.get(key));
+		}
+		if (uv.getx("log_handle") || native_form) attr.emplace("log_handle", uv.getx("log_handle") ? uv.get("log_handle") : "0");
+		attributes("log"_CS, attr);
+		auto lock = kconfig::lock();
+		return save_settings("log");
 	} else if (item == 3) {
 		KXmlAttribute connect_attr;
 		for (auto key : { "max", "max_per_ip", "max_keep_alive" }) {
@@ -1018,8 +987,8 @@ bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* c
 #ifdef ENABLE_BLACK_LIST
 		const char* bl_time = uv.getx("bl_time");
 		const char* wl_time = uv.getx("wl_time");
-		int new_bl_time = conf.bl_time;
-		int new_wl_time = conf.wl_time;
+		int new_bl_time = 0;
+		int new_wl_time = 0;
 		if ((bl_time && !parse_nonnegative_time(bl_time, new_bl_time)) ||
 			(wl_time && !parse_nonnegative_time(wl_time, new_wl_time))) {
 			err_msg = "black/white list time must be a non-negative integer";
@@ -1027,50 +996,42 @@ bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* c
 		}
 #endif
 #ifdef MALLOCDEBUG
-		if (!checked_update(kconfig::update("mallocdebug"_CS, 0, &uv.get("mallocdebug"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "malloc debug")) return false;
+		flag("mallocdebug"_CS);
 #endif
 #ifdef KSOCKET_UNIX
-		if (!checked_update(kconfig::update("unix_socket"_CS, 0, &uv.get("unix_socket"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "UNIX socket")) return false;
+		flag("unix_socket"_CS);
 #endif
-		if (!checked_update(kconfig::update("path_info"_CS, 0, &uv.get("path_info"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "PATH_INFO")) return false;
+		flag("path_info"_CS);
 		KXmlAttribute compress_attr;
-		compress_attr.emplace("gzip_level"_CS, uv.get("gzip_level"));
+		if (uv.getx("gzip_level")) compress_attr.emplace("gzip_level"_CS, uv.get("gzip_level"));
 #ifdef ENABLE_BROTLI
-		compress_attr.emplace("br_level"_CS, uv.get("br_level"));
+		if (uv.getx("br_level")) compress_attr.emplace("br_level"_CS, uv.get("br_level"));
 #endif
 #ifdef ENABLE_ZSTD
-		compress_attr.emplace("zstd_level"_CS, uv.get("zstd_level"));
+		if (uv.getx("zstd_level")) compress_attr.emplace("zstd_level"_CS, uv.get("zstd_level"));
 #endif
-		compress_attr.emplace("only_cache"_CS, uv.get("only_compress_cache"));
-		compress_attr.emplace("min_length"_CS, uv.get("min_compress_length"));
-		if (!checked_update(kconfig::update("compress"_CS, 0, nullptr, &compress_attr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "compression")) return false;
-		if (!checked_update(kconfig::update("server_software"_CS, 0, &uv.get("server_software"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "server software")) return false;
-		if (!checked_update(kconfig::update("hostname"_CS, 0, &uv.get("hostname"_CS), nullptr,
-			kconfig::EvUpdate | kconfig::FlagCreate), "hostname")) return false;
+		if (uv.getx("only_compress_cache")) compress_attr.emplace("only_cache"_CS, uv.get("only_compress_cache"));
+		if (uv.getx("min_compress_length")) compress_attr.emplace("min_length"_CS, uv.get("min_compress_length"));
+		attributes("compress"_CS, compress_attr);
+#ifdef KANGLE_ENT
+		text("server_software"_CS);
+#endif
+		text("hostname"_CS);
 #ifdef ENABLE_BLACK_LIST
 		if (bl_time || wl_time) {
 			KXmlAttribute fw_attr;
-			fw_attr.emplace("bl_time"_CS, std::to_string(new_bl_time));
-			fw_attr.emplace("wl_time"_CS, std::to_string(new_wl_time));
-			fw_attr.emplace("block_ip_cmd"_CS, conf.block_ip_cmd);
-			fw_attr.emplace("unblock_ip_cmd"_CS, conf.unblock_ip_cmd);
-			fw_attr.emplace("flush_ip_cmd"_CS, conf.flush_ip_cmd);
-			fw_attr.emplace("report_url"_CS, conf.report_url);
-			auto result = kconfig::update("firewall"_CS, 0, nullptr, &fw_attr,
-				kconfig::EvUpdate | kconfig::FlagCreate);
-			if (result != kconfig::KConfigResult::Success) {
-				err_msg = "failed to save firewall configuration";
-				return false;
-			}
+			if (bl_time) fw_attr.emplace("bl_time"_CS, std::to_string(new_bl_time));
+			if (wl_time) fw_attr.emplace("wl_time"_CS, std::to_string(new_wl_time));
+			attributes("firewall"_CS, fw_attr);
 		}
 #endif
+		auto lock = kconfig::lock();
+		return save_settings("other settings");
 	} else if (item == 6) {
-		return changeAdminPassword(&uv, err_msg);
+		return changeAdminPassword(&uv, err_msg, conflict);
+	} else {
+		err_msg = "unknown settings page";
+		return false;
 	}
 	return true;
 }
@@ -1078,7 +1039,7 @@ bool KHttpManage::configsubmit() {
 	KStringBuf url;
 	KString errMsg;
 	size_t item = atoi(removeUrlValue("item").c_str());
-	if (!console_config_submit(item, urlValue, errMsg)) {
+	if (!console_config_submit(item, urlValue, errMsg, nullptr, true)) {
 		return sendErrPage(errMsg.c_str());
 	}
 	url << "/config?item=" << item;
@@ -2612,11 +2573,12 @@ void init_manager_handler() {
 		}
 		auto name = kstring_from2(file.c_str(), file.size());
 		defer(kstring_release(name));
-		auto result = kconfig::reload_config(name, true);
-		if (result) {
+		auto result = kconfig::reload_config_status(name, true);
+		if (result == kconfig::KConfigReloadResult::Success) {
 			return send_http2(rq, nullptr, STATUS_NO_CONTENT, nullptr);
 		} else {
-			return send_http2(rq, nullptr, STATUS_NOT_FOUND, nullptr);
+			return send_http2(rq, nullptr, result == kconfig::KConfigReloadResult::NotFound ?
+				STATUS_NOT_FOUND : STATUS_SERVICE_UNAVAILABLE, nullptr);
 		}
 		});
 	KHttpManage::handler.add(_KS("/csrf_token"), [](kgl_str_t* path, void* data, KHttpRequest* rq, kgl_input_stream* in, kgl_output_stream* out) -> KGL_RESULT {
