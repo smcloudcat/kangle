@@ -110,7 +110,7 @@ def run(binary, root):
 
     def check_concurrent_edits():
         service, resource, io = (revision(item) for item in (0, 3, 4))
-        assert 'config_revision' not in management.result('config&item=1')
+        assert revision(1)
         submit(api, dict(item=0, config_revision=service, queue_time_out=5))
         assert revision(0) == service, 'no-op invalidated another editor'
         ready = threading.Barrier(2, timeout=5)

@@ -101,22 +101,16 @@ void on_connect_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 		conf.per_ip_deny = 0;
 		conf.req_rate = 0;
 		conf.req_burst = 0;
-		krate_reset();
 	} else {
 		auto& attr = ev->get_xml()->attributes();
 		conf.max = attr.get_int("max");
 		conf.max_per_ip = attr.get_int("max_per_ip");
 		conf.keep_alive_count = attr.get_int("max_keep_alive");
 		conf.per_ip_deny = attr.get_int("per_ip_deny");
-		unsigned req_rate = attr.get_int("req_rate");
-		unsigned req_burst = attr.get_int("req_burst");
-		if (req_rate != conf.req_rate || req_burst != conf.req_burst) {
-			/* Tokens from the old budget mean nothing under the new one. */
-			krate_reset();
-		}
-		conf.req_rate = req_rate;
-		conf.req_burst = req_burst;
+		conf.req_rate = attr.get_int("req_rate");
+		conf.req_burst = attr.get_int("req_burst");
 	}
+	krate_configure(conf.req_rate, conf.req_burst);
 }
 void on_run_event(kconfig::KConfigTree* tree, kconfig::KConfigEvent* ev) {
 	if (ev == nullptr || ev->type == kconfig::EvRemove) {

@@ -11,11 +11,12 @@
 | 总连接数 | `<connect max>` | `0`（不限） | `kgl_on_new_connection` | 不接纳，关闭连接 | `connect_admission_regression.py` |
 | 单 IP 连接数 | `<connect max_per_ip>` | `0`（不限） | `kgl_on_new_connection` | 不接纳 | `connect_admission_regression.py` |
 | 单 IP 拒绝 | `<connect per_ip_deny>` | `0`（否） | `kgl_on_new_connection` | 命中 `max_per_ip` 时把该 IP 加入动态黑名单 | 同上 |
-| 单 IP 请求速率 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，连接保留 | `rate_budget_regression.py` |
+| 单 IP 请求速率，业务/管理独立 | `<connect req_rate>` / `req_burst` | `0`（关闭） | `start_request_fiber` → `krate_allow_request` | 429 + `Retry-After: 1`，正常请求连接保留 | `rate_budget_regression.py`、`manage_rate_regression.py`、`request_rate_regression.cpp` |
 | 保留连接（keep-alive） | `<connect max_keep_alive>` | `0`（不限） | `kgl_on_new_connection` | 总连接数达到该值时，**新接受**的连接不再复用（`no_keep_alive` → `Connection: close` 并在响应后关闭）；已在服务的连接不受影响 | `io_budget_regression.py` |
 | 空闲连接回收 | 由 `connect.max` 触发；`KGL_IDLE_CLOSE_COUNT` | 每次 `min(32, 空闲数/8)`，至少 1 条 | `kselector_close_idle`（每 100 ms 最多向其他 selector 发起一次） | 关闭最久未活动的空闲连接，计数随后回落。**先清当前线程的 selector，跨 selector 清理异步投递**：本线程没有空闲连接时，只向其他 selector 投递请求并在 100 ms 内最多投递一次，返回 0 ⇒ 本次 accept 直接 `kgl_connection_too_many`（连接被拒，清理在后台发生）。一次扫描没清到东西后，同一个 selector 在 100 ms 内不再重扫（`KSELECTOR_IDLE_RESCAN_MSEC`，用于跳过“还没挂读”的空闲连接） | `idle_reclaim_regression.py` |
 | 请求行与头部（HTTP/1） | 编译期常量 `MAX_HTTP_HEAD_SIZE`（**实际生效的是 `khttpd/include/khttp.h.in` 那一份**） | 4 MiB，且**含边界**：正好 4194304 字节仍被服务，多 1 字节即关连接 | 接收缓冲只扩到该值（`KHttpSink::get_read_buffer`）+ 解析时的累计长度判定（`KHttpSink::parse`） | 解析失败，**关闭连接**（不写响应） | `request_budget_regression.py`（恰好 4 MiB 与 4 MiB+1 各钉一次） |
-| 头部读取空闲超时（HTTP/1） | `<timeout rw>`（解析时下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 空闲超过该值即关闭连接。**没有整个头部块的截止时间**：逐字节慢送会不断重置计时器 | `header_read_timeout_regression.py` |
+| 头部读取空闲超时（HTTP/1） | `<timeout rw>`（下限 5 秒） | 60 秒 | `kselector` 的 RW 等待列表（每次读挂起都重置 `tmo_left`） | 读空闲超过配置值后关闭；持续活动可超过 `rw`，但另有下行的约 60 秒解析检查 | `header_read_timeout_regression.py` |
+| 未完成头部的年龄检查（HTTP/1） | 硬编码 `60000` 毫秒，不由 `rw` 配置 | 约 60 秒，非严格独立定时器 | `KHttpSink::parse` 的 `kgl_parse_continue` 分支，比较 `kgl_monotonic_msec() - header_begin_msec > 60000` | 下一次解析仍需数据且年龄超限时关闭，不发送错误响应；使用单调时钟，不保证所有完成分支或其他协议的总期限 | `header_read_deadline_regression.py`、`header_clock_regression.cpp/.py`、`header_timeout_observer_regression.py` |
 | 单个头部字段（HTTP/1） | `MAX_HEADER_ATTR_VAL_SIZE` | 65500 字节 | `KHttpHeaderManager::add_header`（返回 NULL，`KSink::parse_header` 把它当 false） | **解析失败，关闭连接**（不是丢弃该字段） | `header_field_limits_regression.py` |
 | 单个头部字段（HTTP/2） | 编译期常量 | 4096 字节（解码后） | `KHttp2::state_field_len` | 字段被丢弃；若该字段还带着 HPACK 增量索引，则关闭连接（`ENHANCE_YOUR_CALM`） | `http_protocol_integration.py`（超宽字段会被丢弃而不计入列表预算） |
 | 头部字段数 | `KHTTP_MAX_FIELD_COUNT` | 1024 | `KHttpHeaderValidation::field`（HTTP/1 经 `KSink::parse_header`、HTTP/2 经 `state_process_header`、HTTP/3 经 `KHttp3Sink`） | HTTP/1：**关闭连接**；HTTP/2：`RST_STREAM(PROTOCOL_ERROR)`，连接存活且不影响后续区块；HTTP/3：流被重置（另有 64 KiB 字节上限） | `header_field_limits_regression.py`、`http_protocol_integration.py`（同连接上 1000 字段仍服务、1100 字段被拒） |
@@ -99,7 +100,11 @@
 
 **`max_connect_info` 只影响管理页的行数。** 两个迭代器都在**递增之前**判断是否已经够数，`count` 只在通过 `vh` 过滤之后才递增，所以带 `?vh=` 查看时限制的是该 vhost 的行数。它既不影响连接接纳，也不影响任何请求预算——名字里的 “connect” 容易让人误会成连接数上限。原先的判据是 `>`，会多列一行（`max+1`），第五十五批改成 `>=` 后与配置值一致。
 
-**头部读取超时是“空闲”计时，不是“总时长”预算。** `<timeout rw>`（默认 60 秒，解析时小于 5 秒会被抬到 5 秒）只约束**多久没收到字节**：每收到一个字节，计时器就重置。因此逐字节慢送头部（slowloris）可以让一条连接持续任意久，撑住它的只有 `connect.max` 与空闲连接回收。需要真正的“头部必须在 N 秒内收完”时，得在前置代理上做，内建没有这一维。
+**请求头阶段有两种不同检查。** `<timeout rw>`（默认 60 秒，小于 5 秒会被抬到 5 秒）是读写空闲超时，读活动会重新开始等待。另有 `KHttpSink::parse` 的硬编码 `60000` 毫秒年龄判断，只在解析返回 `kgl_parse_continue`、仍需更多数据时执行。持续逐字节发送的不完整 HTTP/1 头部会在约一分钟时被关闭；12 秒短测只能证明活动可超过 5 秒空闲时限，不能推出“无限慢送”。
+
+这不是独立的严格头部截止定时器：现在单独记录单调时间，在 sink 构造和正常请求结束后的 `reset_pipeline` 重新计时，检查仍要等解析进入上述分支。保活下一请求前的闲置时间仍计入年龄，没有改成首字节起算；所有最终完成分支及 HTTP/2/3 的总期限也未在此次补齐。`rw=90` 不会把硬编码检查延长为 90 秒；缩短 `rw` 则仍可更早因空闲关闭。长测在发送间隔小于 2.5 秒的前提下要求关闭发生在 55 至 75 秒，并覆盖保活立即开始的下一请求重新计时及连接年龄超过一分钟后的正常完成。该容差用于真实服务回归，不是生产时限承诺。
+
+`KHttpUpstream::read_header` 的同类约 60 秒检查也改用单调时钟，每次读取响应头独立起算，保留已有的解析分支、返回码和缓冲区语义。请求起始墙钟和上游 `read_header_time` 继续供日志、缓存及保活语义使用，不混用两种时间单位。新增核心回归直接编译当前两份实现，覆盖前后跳一天、60000/60001 毫秒边界、保活重置及 1xx 后的缓冲头部；Linux 真实服务另注入前后跳 120 秒，仅影响测试子进程。可配置、覆盖完整解析状态的严格预算仍待设计。历史结论见 [请求头期限验证](header-read-timeouts.md)，本次变更与交付边界见 [头部单调计时修复](header-monotonic-clock.md)。
 
 **`<timeout connect>` 曾经在 Linux 上被乘了三倍，而且有两种写法根本无效。** 三倍的原因不在计时器：`getaddrinfo` 的 hints 只设了 `ai_family`/`ai_flags`，没设 `ai_socktype`，glibc 于是为同一个地址返回 **STREAM、DGRAM、RAW 三条记录**（Windows 的 CRT 只返回一条 `type=0`）。`KSockPoolHelper::get_upstream` 按 `ai_next` 逐条 `kfiber_net_connect`，而 `ksocket_half_connect` 里的 `socket()` 恒用 `SOCK_STREAM`，所以三条记录其实是同一个 TCP 地址拨了三次，每次都要等满超时。修法是三处 hints 都补 `ai_socktype = SOCK_STREAM`（`kfiber.c` 的数字地址快速路径、`kaddr.c` 的解析线程、`ksocket.c` 的 `ksocket_getaddr`）。同一批还修了解析层两个不生效的写法：`<timeout connect='3'/>` 的 `connect` 属性**只在同时写了 `rw` 时才被读取**（单独写会静默退回 `rw`，而空的 `<timeout>` 文本又让 `rw` 落到下限 5 秒，实测 5.01 s 而不是 3 s）；独立的 `<connect_timeout>` 标签只改了配置变量、从没调用 `selector_manager_set_timeout`，等于完全无效。连接超时回归每次先运行 6 组无网络装置自检（正常、提前失败后重试、四次提前失败耗尽、超过上界、错误 HTTP 状态、就绪失败），验证真实 `run_case` 分支及退出清理。真实网络四次均提前返回仍为测试失败，不静默跳过。每次代理请求的客户端 socket 超时设为当前预期上界再加 2 秒，而非通用 120 秒；这不是整个脚本的绝对 wall-clock 上界，CTest 外层超时仍负责兜底。`Instance.close` 在停止进程抛错时也会关闭日志并尝试删除临时目录。
 
@@ -116,9 +121,10 @@
 **按 IP 的请求速率预算原先完全不存在。** `connect.max_per_ip` 只数连接，keep-alive 上一条连接可以承载任意多的请求，所以一个来源在**一条连接**上高频发请求不会触发任何内建限制。这一项已补上（`<connect req_rate>`+`req_burst`，令牌桶，按请求开始时的对端地址计数），但**默认关闭**，理由是它需要部署方自己决定语义：
 
 - **窗口与突发**：`req_rate` 是每秒稳态速率，`req_burst` 是允许的瞬时突发。`req_burst` 缺省等于 `req_rate`，即限制为“一秒的量”；要允许成组请求就把它调大。
-- **维度**：按客户端地址，不按 vhost。一个 IP 访问多个站点共享同一个桶——这才符合“限制这个来源”的意图。地址取自请求开始时的对端（`getClientIp()`，此时尚未应用按头部改写来源的标记），因此经过反向代理时限制的是代理地址，需要按真实客户端限速时应在**前置代理**上做。
+- **维度**：按对端地址和实际监听类别，不按 vhost。业务与管理使用相同的配置数值、独立的令牌桶；业务耗尽不影响同 IP 的管理额度，管理端也不豁免。多个业务监听共享业务表，多个管理监听共享管理表。地址取自请求开始时的对端（`getClientIp()`，此时尚未应用按头部改写来源的标记），因此经过反向代理时限制的是代理地址，需要按真实客户端限速时应在**前置代理**上做。Host、路径和转发头都不能改变桶所属类别或来源。
 - **超限行为**：返回 `429 Too Many Requests` 与 `Retry-After: 1`，**不关闭连接**；桶回填后同一连接继续可用。这比连接维度的“直接不接纳”更适合限速，因为客户端可以退避重试。
-- **内存上界**：最多跟踪 8192 个地址；满员时先清理已回填的空闲项，仍满员则放行新地址且不记录（fail-open）。反过来（fail-closed）会让一次扫段把正常新客户端全部拒掉。
+- **内存上界**：业务、管理表各最多跟踪 8192 个地址，另有一个管理溢出桶；满员时先清理已回填的空闲项，每类最多每秒扫描一次。业务表仍满员时保持旧版 fail-open，放行新地址且不记录；管理表仍满员时，未知地址共享有界溢出桶，避免填满表就取消限流。已记录地址仍使用自己的桶，新管理员在满表时可能与其他未知地址竞争。
+- **重载**：仅在有效速率或容量改变时清空两类令牌；无关设置重载或 `req_burst="0"` 与等于速率的显式容量切换不会额外补充令牌。关闭限流或移除 `<connect>` 会清空状态。该隔离不提供独立 CPU、内存、连接池或认证保护，详见 [管理请求预算隔离](management-rate-budgets.md)。
 - **仍然推荐前置限速**：内建预算只能看到对端地址，是“最后一道”；边界更清楚、能按真实客户端与路径限速的仍是前置代理/防火墙。
 
 排查时注意区分三者：连接被拒不进访问日志、没有状态码；速率超限是 `429`、有访问日志；上游队列满则是 `503`。
@@ -134,7 +140,13 @@ python3 test/body_budget_regression.py build/kangle         # max_post_size（�
 python3 test/http_protocol_integration.py build/kangle      # HTTP/2 并发流与头部块（含协议其余部分）
 python3 test/connect_admission_regression.py build/kangle   # 连接上限
 python3 test/rate_budget_regression.py build/kangle         # 按 IP 的请求速率（需显式配置）
-python3 test/header_read_timeout_regression.py build/kangle  # 头部读取是空闲超时（约 25 秒）
+python3 test/manage_rate_regression.py build/kangle         # 业务/管理额度隔离、重载与管理安全门禁
+ctest --test-dir build -R '^request_rate_core$' --output-on-failure  # 满表、补充与多线程令牌断言
+python3 test/header_read_timeout_regression.py build/kangle  # 5 秒空闲下限与 12 秒活动控制（约 25 秒）
+python3 test/header_read_deadline_regression.py build/kangle # 约 60 秒未完成头部检查、rw=90 与保活（约 75 秒）
+ctest --test-dir build -R '^header_clock_core$' --output-on-failure # 客户端/上游的精确单调时间边界
+python3 -B test/header_clock_regression.py build/kangle --cc cc # Linux 子服务注入前后跳 120 秒（约 75 秒）
+python3 test/header_timeout_observer_regression.py          # 时间、EOF/reset 和观察器负对照
 python3 test/header_field_limits_regression.py build/kangle # 单字段宽度与字段数（HTTP/1）
 python3 test/io_budget_regression.py build/kangle [openssl]       # <io buffer>/<io worker> 不是上限，max_keep_alive 水印
 python3 test/auth_delay_regression.py build/kangle         # <auth_delay> 延迟的是带凭据的失败，且不占线程（约 2 秒）
@@ -149,7 +161,7 @@ ctest -R '^socket_clock_regression$' --output-on-failure    # 连接/读写超�
 
 `socket_clock_regression` 不修改主机时间：脚本现场用当前工作树编译 `kasync/src/kselector.c`，仅对测试子进程 `LD_PRELOAD` 注入 `gettimeofday` 偏移，用独立单调时钟计时。无跳变、前跳 30 秒、后跳 30 秒各跑读写超时、`tmo_left` 重置、读超时回调、READY 重挂四组。旧实现（`97e6a54`）在前跳场景会约 100 ms 就关闭，是该测试的敏感性对照；`--selector-source` 只用于复现这份历史对照，验收与 CI 均不传。
 
-连接与读写的超时截止时间改用了单调时钟（POSIX `CLOCK_MONOTONIC`、Windows 性能计数器、Darwin `mach_absolute_time`）。请求排队、按 IP 限速的令牌补充和缓存回收批次的耗时也使用单调时钟，后三者不在上述 socket 跳时测试的覆盖范围内。**没有整体替换墙钟**：HTTP `Date` 和日志、block timer、HTTP/2 流活动时间、`ksync.h` 条件变量截止时间、GC 主循环调度和空闲连接回收的节流判断仍使用墙钟。`active_msec` 的语义已从墙钟毫秒变为单调毫秒，直接包含内部头文件并自行入队的旧二进制扩展必须随宿主重编译；正式 KSAPI 插件使用不透明句柄，通常不触及该字段，但本轮没有专门做旧插件二进制回归。
+连接与读写的超时截止时间改用了单调时钟（POSIX `CLOCK_MONOTONIC`、Windows 性能计数器、Darwin `mach_absolute_time`）。请求排队、按 IP 限速的令牌补充、缓存回收批次耗时以及 HTTP/1 客户端/上游未完成头部年龄检查也使用单调时钟，这些不在上述 socket 跳时测试的覆盖范围内；头部另有 `header_clock` 回归。**没有整体替换墙钟**：HTTP `Date` 和日志、block timer、HTTP/2 流活动时间、`ksync.h` 条件变量截止时间、GC 主循环调度和空闲连接回收的节流判断仍使用墙钟。`active_msec` 的语义已从墙钟毫秒变为单调毫秒，`KHttpSink` 也新增私有计时成员；直接依赖相关内部类型布局的二进制扩展必须随宿主重编译。正式 KSAPI 插件使用不透明句柄，通常不触及这些成员，但没有专门做所有旧插件的二进制回归。
 
 `io_budget_regression.py` 需要 OpenSSL CLI（自签证书）和 TLS 监听：缓冲读路径正是 `<io buffer>` 唯一起作用的地方。
 

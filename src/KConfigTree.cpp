@@ -18,6 +18,7 @@
 #include "KXmlException.h"
 #include "KBootstrapCredentials.h"
 #include "KSettingsJournal.h"
+#include "KConfigFileSecurity.h"
 #include "KPasswordHash.h"
 #include <errno.h>
 #include <ctype.h>
@@ -26,7 +27,8 @@ namespace kconfig {
 	bool is_first_config = true;
 	bool need_reboot_flag = false;
 	static bool settings_recovery_pending = false;
-	static uint64_t settings_versions[5] = {};
+	static constexpr size_t settings_page_count = 7;
+	static uint64_t settings_versions[settings_page_count] = {};
 
 	kgl_ref_str_t default_file_name{ _KS("default"),1 };
 	static KConfigTree events(nullptr, _KS("config"));
@@ -71,7 +73,7 @@ namespace kconfig {
 			return load_file(file, false);
 		}
 	protected:
-		khttpd::KSafeXmlNode load_file(KConfigFile* file, bool site_file) {
+		khttpd::KSafeXmlNode load_file(KConfigFile* file, bool site_file, bool* stopped = nullptr) {
 			auto fp = kfiber_file_open(file->get_filename()->data, fileRead, KFILE_ASYNC);
 			if (!fp) {
 				klog(KLOG_ERR, "ERROR! cann't open config file [%s] for read\n", file->get_filename()->data);
@@ -105,6 +107,7 @@ namespace kconfig {
 					/* This extension has no configuration. */
 					id = 0;
 					file->set_index(0);
+					if (stopped) *stopped = true;
 					return nullptr;
 				} else if (strncmp(hot, "start", 5) == 0) {
 					hot += 5;
@@ -143,22 +146,8 @@ namespace kconfig {
 			/* A vhost access file sits in the site's own directory. Never
 			 * write through whatever the site user left at the temp name. */
 			if (unlink(tmpfile.c_str()) != 0 && errno != ENOENT) return false;
-			// Default config contains administrator credentials. Pre-create with
-			// private permissions; opening an existing file preserves its ACL/mode.
-			if (f->is_default() && !kbootstrap::private_create(tmpfile.c_str(), "")) {
-				return false;
-			}
-			auto fp = kfiber_file_open(tmpfile.c_str(), fileWrite, KFILE_NOFOLLOW);
-			if (!fp) {
-				if (f->is_default()) unlink(tmpfile.c_str());
-				return false;
-			}
-			KAsyncFileStream file(fp);
-			if (file.write_end(file.write_all(bytes, size)) != KGL_OK) {
-				unlink(tmpfile.c_str());
-				return false;
-			}
-			return true;
+			KString filename = f->is_default() ? get_default_config_filename() : KString(f->get_filename());
+			return kconfig_security::stage(filename.c_str(), tmpfile.c_str(), { bytes, (size_t)size });
 		}
 		static bool stage(KConfigFile* f, khttpd::KXmlNode* nodes, KSettingsJournal::Entry* entry = nullptr) {
 			KStringBuf xml(2048);
@@ -409,7 +398,9 @@ namespace kconfig {
 	{
 	public:
 		khttpd::KSafeXmlNode load(KConfigFile* file) override {
-			auto xml = load_file(file, true);
+			bool stopped = false;
+			auto xml = load_file(file, true, &stopped);
+			if (stopped) return nullptr;
 			if (xml) {
 				/* The file is mounted under the vhost, so an <alias>, <map>,
 				 * <error> or <env> in it would change the vhost itself, e.g.
@@ -429,11 +420,13 @@ namespace kconfig {
 				}
 			}
 			if (!xml) {
+				if (file->get_index() == 0) file->set_index(default_file_index);
 				// A vhost may enable access.xml before the file exists. Treat that
 				// state as an empty config so the first WHM rule can create the file.
 				// Invalid existing XML must still fail instead of being overwritten.
 				KFileName filename;
-				if (filename.setName(file->get_filename()->data)) {
+				errno = 0;
+				if (filename.setName(file->get_filename()->data) || errno != ENOENT) {
 					return nullptr;
 				}
 				xml = new_xml("config"_CS);
@@ -448,6 +441,7 @@ namespace kconfig {
 				khttpd::KSafeXmlNode new_direction;
 				if (!direction_xml) {
 					new_direction = new_xml(direction, strlen(direction));
+					new_direction->attributes().emplace("action", "allow");
 					xml->append(new_direction.get());
 					direction_xml = new_direction.get();
 				}
@@ -873,11 +867,22 @@ namespace kconfig {
 	static void settings_changed(const khttpd::KXmlNode* xml) {
 		if (xml->is_tag(_KS("timeout")) || xml->is_tag(_KS("connect_timeout")) || xml->is_tag(_KS("worker_thread"))) {
 			++settings_versions[0];
+		} else if (xml->is_tag(_KS("cache"))) {
+			++settings_versions[1];
+		} else if (xml->is_tag(_KS("log")) || xml->is_tag(_KS("access_log")) ||
+			xml->is_tag(_KS("access_log_handle")) || xml->is_tag(_KS("log_handle_concurrent"))) {
+			++settings_versions[2];
 		} else if (xml->is_tag(_KS("connect")) || xml->is_tag(_KS("dns")) || xml->is_tag(_KS("fiber")) ||
 			xml->is_tag(_KS("min_free_thread")) || xml->is_tag(_KS("process_cpu_usage"))) {
 			++settings_versions[3];
 		} else if (xml->is_tag(_KS("io")) || xml->is_tag(_KS("max_post_size")) || xml->is_tag(_KS("upstream_sign"))) {
 			++settings_versions[4];
+		} else if (xml->is_tag(_KS("compress")) || xml->is_tag(_KS("hostname")) ||
+			xml->is_tag(_KS("path_info")) || xml->is_tag(_KS("unix_socket")) ||
+			xml->is_tag(_KS("mallocdebug")) || xml->is_tag(_KS("server_software")) || xml->is_tag(_KS("firewall"))) {
+			++settings_versions[5];
+		} else if (xml->is_tag(_KS("admin"))) {
+			++settings_versions[6];
 		}
 	}
 	bool KConfigTree::notice(KConfigTree* ev_tree, KConfigFile* file, khttpd::KXmlNode* xml, KConfigEventType ev_type, kgl_config_diff* diff) {
@@ -1292,27 +1297,31 @@ namespace kconfig {
 		auto fs = find_source_driver(source);
 		KFileModified last_modified = fs->get_last_modified(this);
 		if (!force) {
-			if (last_modified == this->last_modified) {
+			// Empty metadata can mean either an absent optional file or a bad path.
+			if (last_modified == this->last_modified &&
+				(source != KConfigFileSource::Vh || !last_modified.empty())) {
 				return true;
 			}
 		}
 		auto pre_last_modified = this->last_modified;
 		this->last_modified = last_modified;
 		auto xml = load();
-		if (!force) {
+		if (!force && source != KConfigFileSource::Vh) {
 			/* after load last_modified may be changed */
 			if (pre_last_modified == this->last_modified) {
 				return true;
 			}
 		}
-		if (!xml && !last_modified.empty() && get_index() != 0) {
+		if (!xml && get_index() != 0 && (!last_modified.empty() || source == KConfigFileSource::Vh)) {
 			/* the file is there but did not load: keep its running config */
 			klog(KLOG_ERR, "cann't load config file [%s %s], keep its running config\n", name->data, filename->data);
 			this->last_modified = pre_last_modified;
-			return true;
+			return false;
 		}
+		// An absent optional access file is a successfully loaded empty config.
+		const bool loaded = !!xml;
 		update(std::move(xml));
-		return !last_modified.empty();
+		return loaded || !last_modified.empty();
 	}
 	KConfigTree* remove_config_file(const kgl_ref_str_t* name) {
 		ASSERT_CONFIG_IS_LOCKED();
@@ -1404,6 +1413,7 @@ namespace kconfig {
 					 * vhost, the admin port included. Keep what runs and
 					 * try again on the next reload. */
 					klog(KLOG_ERR, "cann't load config file [%s %s], keep its running config\n", name->data, filename->data);
+					load_failed = true;
 					cfg_file->set_remove_flag(false);
 					return;
 				}
@@ -1417,17 +1427,21 @@ namespace kconfig {
 			}
 		}
 		std::multimap<uint16_t, config_prepare_parse> prepare_files;
+		bool load_failed = false;
 		KConfigFileSource current_source = KConfigFileSource::System;
 	};
 
 	bool reload_config(const kgl_ref_str_t* name, bool force) {
+		return reload_config_status(name, force) == KConfigReloadResult::Success;
+	}
+	KConfigReloadResult reload_config_status(const kgl_ref_str_t* name, bool force) {
 		auto locker = lock();
-		if (settings_recovery_pending) return false;
+		if (settings_recovery_pending) return KConfigReloadResult::Failed;
 		auto it = config_files.find(name);
 		if (!it) {
 			KFileName filename;
 			if (!load_config_from_name(name, filename)) {
-				return false;
+				return KConfigReloadResult::NotFound;
 			}
 			KConfigScanInfoProvider provider;
 			load_config_file(name, &filename, &provider);
@@ -1435,19 +1449,20 @@ namespace kconfig {
 				klog(KLOG_INFO, "load config file [%s] index=[%d]\n", info.second.cfg->get_filename()->data, info.first);
 				info.second.cfg->update(info.second.body);
 			}
-			return true;
+			return provider.load_failed ? KConfigReloadResult::Failed : KConfigReloadResult::Success;
 		}
 		auto file = it->value();
 		if (!file->reload(force)) {
-			if (file->get_source_driver()->enable_scan() && !file->is_default()) {
+			if (file->last_modified.empty() && file->get_source_driver()->enable_scan() && !file->is_default()) {
 				//remove config
 				file->clear();
 				config_files.erase(it);
 				file->release();
+				return KConfigReloadResult::NotFound;
 			}
-			return false;
+			return KConfigReloadResult::Failed;
 		}
-		return true;
+		return KConfigReloadResult::Success;
 	}
 	bool reload() {
 		auto locker = lock();
@@ -1457,14 +1472,16 @@ namespace kconfig {
 		}
 		kgl_ext_config_context ctx;
 		KConfigScanInfoProvider provider;
+		bool success = true;
 		bool scanned[static_cast<int>(KConfigFileSource::Size)] = { false };
-		auto scan_source = [&provider](int i) {
+		auto scan_source = [&provider, &success](int i) {
 			provider.current_source = static_cast<KConfigFileSource>(i);
 			provider.scan_failed = false;
 			sources[i]->scan(&provider);
 			if (!provider.scan_failed) {
 				return;
 			}
+			success = false;
 			/* e.g. the vhost database is down: removing all its vhosts
 			 * would take every site offline. Keep them until it is back. */
 			klog(KLOG_ERR, "cann't scan config source [%d], keep its running config\n", i);
@@ -1520,16 +1537,16 @@ namespace kconfig {
 				file->release();
 				return iterator_remove_continue;
 			}
-			if (!file->get_source_driver()->enable_scan()) {
-				file->reload(false);
+			if (!file->get_source_driver()->enable_scan() && !file->reload(false)) {
+				*static_cast<bool*>(arg) = false;
 			}
 			return iterator_continue;
-			}, NULL);
+			}, &success);
 		if (is_first_config) {
 			events.check_at_once();
 			is_first_config = false;
 		}
-		return true;
+		return success && !provider.load_failed;
 	}
 
 	khttpd::KXmlNode* find_child(const khttpd::KXmlNode* node, uint32_t name_id, const char* vary, size_t len) {
@@ -1784,13 +1801,14 @@ namespace kconfig {
 	}
 	KString settings_revision_locked(size_t item) {
 		ASSERT_CONFIG_IS_LOCKED();
-		if (item != 0 && item != 3 && item != 4) return {};
+		if (item >= settings_page_count) return {};
 		KStringBuf revision;
 		revision << kgl_program_start_sec << ":" << (int)getpid() << ":" << item << ":" << settings_versions[item];
 		return revision.str();
 	}
 	KConfigResult update_settings_locked(size_t item, const char* revision, const std::vector<khttpd::KSafeXmlNode>& changes) {
 		ASSERT_CONFIG_IS_LOCKED();
+		if (item >= settings_page_count) return KConfigResult::ErrNotFound;
 		if (settings_recovery_pending) return KConfigResult::ErrPartialSave;
 		if (revision && settings_revision_locked(item) != revision) return KConfigResult::ErrSettingsConflict;
 		using Driver = KDefaultConfigFileDriver;

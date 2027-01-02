@@ -8,6 +8,7 @@
 #include "kmalloc.h"
 #include "KDefer.h"
 #include "KAccessDso.h"
+#include <vector>
 
 struct vhd_load_base_param
 {
@@ -110,7 +111,7 @@ KVirtualHostDatabase::KVirtualHostDatabase() {
 	lastStatus = false;
 	configured = false;
 	memset(&vhm, 0, sizeof(vhm));
-	vhm.vhi_version = 2;
+	vhm.vhi_version = KGL_VH_VERSION_QUERY_ERRORS;
 	vhm.cbsize = sizeof(vhm);
 	vhm.getConfigValue = getSystemEnv;
 }
@@ -212,7 +213,7 @@ bool KVirtualHostDatabase::loadInfo(khttpd::KXmlNodeBody *vh, kgl_vh_connection 
 		// every row: keeping attributes from the preceding row makes omitted
 		// columns inherit stale values.
 		tvh->clear();
-		if (kfiber_thread_call(thread_vhd_query, &query_param, 1, &result) != 0) {
+		if (kfiber_thread_call(thread_vhd_query, &query_param, 1, &result) != 0 || result < 0) {
 			return false;
 		}
 		if (!result) {
@@ -392,23 +393,29 @@ void KVirtualHostDatabase::scan(kconfig::KConfigFileScanInfo* info) {
 	query_param.st = rs;
 	query_param.data = &vd;
 	const auto modified = KFileModified(time(NULL), conf.gvm->getTemplateGeneration());
+	std::vector<KString> names;
 	int result;
 	for (;;) {
-		if (kfiber_thread_call(thread_vhd_query, &query_param, 1, &result) != 0) {
+		if (kfiber_thread_call(thread_vhd_query, &query_param, 1, &result) != 0 || result < 0) {
 			info->scan_failed = true;
-			break;
+			lastStatus = false;
+			klog(KLOG_ERR, "cann't enumerate virtual hosts from database\n");
+			return;
 		}
 		if (!result) {
 			break;
 		}
 		setActive();
 		auto attr = body->attr();
-		KStringBuf name;
-		name << "@vhd|" << attr("name");
-		auto name2 = name.reset();
-		KString vh_name(attr("name"));
-		info->new_file(name2.data(), vh_name.data(), modified, false);
+		names.emplace_back(attr("name"));
 		body->clear();
+	}
+	// Do not publish a prefix of the enumeration if a later step fails.
+	for (const auto& vh_name : names) {
+		KStringBuf name;
+		name << "@vhd|" << vh_name;
+		auto name2 = name.reset();
+		info->new_file(name2.data(), vh_name.data(), modified, false);
 	}
 
 #if 0
@@ -477,7 +484,8 @@ khttpd::KSafeXmlNode KVirtualHostDatabase::load(kconfig::KConfigFile* file) {
 		query_param.st = rs;
 		query_param.data = &vd;
 		int result;
-		if (kfiber_thread_call(thread_vhd_query, &query_param, 1, &result) != 0) {
+		if (kfiber_thread_call(thread_vhd_query, &query_param, 1, &result) != 0 || result < 0) {
+			klog(KLOG_ERR, "cann't read vh [%s] from database\n", file->get_filename()->data);
 			return nullptr;
 		}
 		if (!result) {

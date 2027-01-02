@@ -162,6 +162,7 @@ public:
 	int getInt(unsigned columnIndex);
 	int getColumnCount();
 	bool next();
+	int step();
 	friend class KVirtualHostSqliteConnection;	
 	sqlite3_stmt *stmt;
 private:

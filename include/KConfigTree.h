@@ -64,6 +64,12 @@ namespace kconfig {
 		ErrPartialSave,
 		ErrSettingsConflict
 	};
+	enum class KConfigReloadResult
+	{
+		Success,
+		NotFound,
+		Failed
+	};
 	struct KXmlChanged
 	{
 		khttpd::KXmlNode* old_xml;
@@ -379,6 +385,7 @@ namespace kconfig {
 	KConfigTree* remove_config_file(const kgl_ref_str_t* name);
 	bool add_config_file(const kgl_ref_str_t* name, const kgl_ref_str_t* filename, KConfigTree* tree, KConfigFileSource source);
 	bool reload_config(const kgl_ref_str_t* name, bool force);
+	KConfigReloadResult reload_config_status(const kgl_ref_str_t* name, bool force);
 	bool reload();
 	void init(on_begin_parse_f cb);
 	uint32_t register_qname(const char* name, size_t len, bool vary_icase = false);

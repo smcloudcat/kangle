@@ -289,11 +289,10 @@ void start_request_fiber(KSink* sink, int header_length) {
 		send_error2(&rq, STATUS_BAD_REQUEST, "Bad request format.");
 		goto clean;
 	}
-	/* Request-side budget, before any dispatch (including the management
-	 * console). Connection limits count sockets; this counts requests on one
-	 * keep-alive connection. Disabled unless connect.req_rate is set, and a
-	 * refusal keeps the connection: the client can retry after Retry-After. */
-	if (unlikely(!krate_allow_request(rq.getClientIp()))) {
+	/* Select the budget from the actual listener, never Host/path/forwarding
+	 * headers. Management stays rate-limited without spending business tokens. */
+	if (unlikely(!krate_allow_request(rq.getClientIp(),
+		KBIT_TEST(rq.GetWorkModel(), WORK_MODEL_MANAGE) ? KRequestRateClass::Management : KRequestRateClass::Business))) {
 		rq.response_header("Retry-After", 11, 1);
 		send_error2(&rq, 429, "request rate limit exceeded for this client address");
 		goto clean;

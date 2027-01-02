@@ -40,6 +40,12 @@ static int config_result(kconfig::KConfigResult rs, WhmContext* ctx) {
 	case kconfig::KConfigResult::ErrSaveFile:
 		ctx->setStatus("save file error");
 		return WHM_CALL_FAILED;
+	case kconfig::KConfigResult::ErrSettingsConflict:
+		ctx->setStatus("configuration changed; reload the latest settings before saving");
+		return WHM_CONFLICT;
+	case kconfig::KConfigResult::ErrPartialSave:
+		ctx->setStatus("partial save: check configuration files and restart for recovery");
+		return WHM_CALL_FAILED;
 	default:
 		ctx->setStatus("unknow");
 		return WHM_CALL_FAILED;
@@ -517,9 +523,14 @@ int WhmCore::call_reload_vh(const char* call_name, const char* event_type, WhmCo
 	KStringBuf config_name;
 	config_name << "@vhd|"_CS << name;
 	auto config_ref = kstring_from2(config_name.c_str(), config_name.size());
-	bool result = kconfig::reload_config(config_ref, true);
+	auto result = kconfig::reload_config_status(config_ref, true);
 	kstring_release(config_ref);
-	if (!result) {
+	if (result == kconfig::KConfigReloadResult::Failed) {
+		ctx->setStatus("virtual host reload failed; running configuration was kept; check server log");
+		if (old_vh) old_vh->release();
+		return WHM_CALL_FAILED;
+	}
+	if (result == kconfig::KConfigReloadResult::NotFound) {
 		// A newly-created database virtual host has no config-file entry yet;
 		// non-database virtual hosts also use a different source name.  A full
 		// scan handles both cases while preserving the legacy WHM contract.
@@ -556,7 +567,7 @@ int WhmCore::call_reload_vh(const char* call_name, const char* event_type, WhmCo
 }
 int WhmCore::call_reload(const char* call_name, const char* event_type, WhmContext* ctx) {
 	if (!kconfig::reload()) {
-		ctx->setStatus("settings recovery pending; check files and restart");
+		ctx->setStatus("configuration reload failed; check server log and settings recovery state");
 		return WHM_CALL_FAILED;
 	}
 	return WHM_OK;
@@ -642,6 +653,7 @@ int WhmCore::call_change_admin_password(const char* call_name, const char* event
 		ctx->setStatus("admin user and password must be set");
 		return WHM_PARAM_ERROR;
 	}
+	auto snapshot = kconfig::lock();
 	KString auth_name = uv->get("auth_type");
 	if (auth_name.empty()) {
 		auth_name = KHttpAuth::buildType(conf.auth_type);
@@ -701,8 +713,11 @@ int WhmCore::call_change_admin_password(const char* call_name, const char* event
 		host_list << host;
 	}
 	attributes.emplace("manage_host"_CS, host_list.str());
-	return config_result(kconfig::update("admin"_CS, 0, nullptr, &attributes,
-		kconfig::EvUpdate | kconfig::FlagCreate), ctx);
+	auto node = kconfig::new_xml("admin"_CS);
+	node->attributes().swap(attributes);
+	auto result = kconfig::update_settings_locked(6, uv->getx("config_revision"), { node });
+	if (result == kconfig::KConfigResult::Success) kconfig::clear_admin_initial_password();
+	return config_result(result, ctx);
 }
 int WhmCore::call_check_ssl(const char* call_name, const char* event_type, WhmContext* ctx) {
 	auto vh = ctx->getVh();

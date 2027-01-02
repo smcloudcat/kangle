@@ -1,0 +1,6 @@
+{
+  "repository": "https://github.com/microsoft/vcpkg.git",
+  "revision": "20cea6e1fcc975e6c3cc4dc406b8030e12bcbe31",
+  "triplet": "x64-windows-static-md",
+  "packages": ["openssl", "pcre2", "zlib", "brotli", "zstd"]
+}

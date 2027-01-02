@@ -84,9 +84,9 @@ private:
 	bool reboot();
 	bool sendXML(const char *buf,bool addXml=false);
 };
-bool changeAdminPassword(KUrlValue *url,KString &errMsg);
+bool changeAdminPassword(KUrlValue *url,KString &errMsg, bool* conflict = nullptr);
 bool checkManageLogin(KHttpRequest *rq) ;
 void init_manager_handler();
-bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* conflict = nullptr);
+bool console_config_submit(size_t item, KUrlValue& uv, KString& err_msg, bool* conflict = nullptr, bool native_form = false);
 #endif
 

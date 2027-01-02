@@ -21,13 +21,37 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --override "-
 git submodule update --init --recursive
 ```
 
+发布脚本现在要求 Python 3、`h2>=3.2,<5` 和 OpenSSL CLI，保证 body/io 预算测试不会因缺依赖而静默缺席：
+
+```powershell
+python -m venv .workbuddy/release-python
+& ./.workbuddy/release-python/Scripts/python.exe -m pip install 'h2>=3.2,<5'
+```
+
+CLI 仅为测试生成证书，不代表主程序链接的 OpenSSL 版本；实际版本由 `--dependencies` 与原生依赖清单核对。
+
 ## 2. 安装依赖（仅首次）
+
+### CI 与隔离验收
+
+三后端交付矩阵的 Windows 行使用 [windows-ci.json](../deps/windows-ci.json) 固定的 vcpkg 提交和 `x64-windows-static-md`，安装五个直接依赖，不应用旧的本地 OpenSSL 覆盖端口；SQLite 显式使用仓库内置版本。可在本地用独立目录准备同样的依赖：
+
+```powershell
+./tools/prepare-windows-ci.ps1 -VcpkgRoot "$PWD/.workbuddy/release-vcpkg" `
+  -Metadata "$PWD/.workbuddy/windows-sdk.json"
+```
+
+已有目录必须位于固定提交且 tracked 文件干净，否则拒绝。脚本记录提交、triplet、请求包和安装状态文件哈希，不承诺编译器、操作系统及网络下载完全位级重现。当前固定提交已在本机核对，完整远端 CI 仍需正式提交后运行，详见 [交付矩阵](release-matrix.md)。
+
+### 已有共享 SDK 与扩展
 
 依赖放在 `deps` 目录：
 
 - `deps/vcpkg-overlay`：OpenSSL 3.5.9 的 vcpkg 覆盖端口，随仓库提交。
 - `deps/windows-x64`：OpenSSL、PCRE2、zlib、Brotli、zstd、libwebp 的 Release 静态库（`/MD`）。
 - `deps/sqlite`：SQLite 动态库，Kangle、vhs_sqlite、auth_sqlite 共用；`SQLite3Config.cmake` 随仓库提交。
+
+下面是原有共享 SDK/第三方扩展准备路径，版本和覆盖端口独立于上面的 CI 路径。README 的版本表不能代替实际头文件/库和 `--dependencies` 检查；不要把旧覆盖端口套到 CI 固定依赖上。
 
 `deps/vcpkg` 和上面两个目录里的库文件不提交（见 `deps/.gitignore`），按下面的步骤生成：
 
@@ -57,17 +81,29 @@ foreach ($f in 'include/sqlite3.h', 'include/sqlite3ext.h', 'include/sqlite3-vcp
 ## 3. 编译
 
 ```powershell
-.\build-windows.ps1
+.\build-windows.ps1 -PythonExecutable "$PWD/.workbuddy/release-python/Scripts/python.exe" `
+  -OpenSSLExecutable 'C:/Program Files/Git/usr/bin/openssl.exe' -PortableServices
 ..\kwaf\build-windows.ps1
 ..\kwebp\build-windows.ps1
 ```
 
 | 项目 | 产物 |
 | --- | --- |
-| Kangle | `build/install`（含 `bin/sqlite3.dll` 和开发头文件；脚本会运行协议、DAV、HTML 转义、启动首请求、两套模板热重载、配置往返、队列时限和队列生命周期九项测试，需 Python 3） |
+| Kangle | 默认 `build/install`，含主程序、模块及开发头文件。外部共享 SQLite 才包含 `bin/sqlite3.dll`；内置库不需要该 DLL。脚本强制执行 30 项关键 CTest；加 `-PortableServices` 后为 32 项，包含真实 HTTP/TLS 集成。 |
 | kwaf / kwebp | 各自的 `build/Release/*.dll`，依赖先编好的 Kangle `build/install` |
 
-脚本默认读取 `deps` 下的依赖。可用 `-DependencyRoot` 换一套依赖，`-BuildDirectory` 换构建目录，kwaf/kwebp 的 `-KangleDirectory` 指定 Kangle 安装目录。
+脚本默认读取 `deps` 下的依赖。可用 `-DependencyRoot` 换一套依赖，`-BuildDirectory` 换构建目录，`-InstallDirectory` 指定全新空目录；不清空或覆盖已有安装。`-SQLiteProvider AUTO/SYSTEM/BUNDLED` 显式选库，默认 `AUTO` 保持优先外部库；`-SQLiteRoot` 可指定完整共享 SDK。kwaf/kwebp 的 `-KangleDirectory` 指定 Kangle 安装目录。
+
+与 CI 对齐的隔离内置 SQLite 构建示例：
+
+```powershell
+./build-windows.ps1 -BuildDirectory "$PWD/build/iocp" `
+  -DependencyRoot "$PWD/.workbuddy/release-vcpkg/installed/x64-windows-static-md" `
+  -SQLiteProvider BUNDLED -PythonExecutable "$PWD/.workbuddy/release-python/Scripts/python.exe" `
+  -OpenSSLExecutable 'C:/Program Files/Git/usr/bin/openssl.exe' -PortableServices
+```
+
+结果位于 `build/iocp/Testing/required.xml` 和 `build/iocp/Testing/native-dependencies.json`。验收会要求每项注册、启用并实际通过，服务类测试必须引用当前二进制，临时安装包不得混入测试程序或 Vue 遗留；缺少证书工具或 h2 直接失败。
 
 依赖定位集中在 CMake 的 `KANGLE_DEPS_ROOT`（默认 `deps/windows-x64`，`include/` 与 `lib/` 的
 vcpkg 静态布局）。它会自动设置 `CMAKE_PREFIX_PATH`、OpenSSL 静态库查找、zlib 库名（vcpkg 的

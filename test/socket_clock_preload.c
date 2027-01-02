@@ -26,7 +26,7 @@ int gettimeofday(struct timeval *tv, void *tz)
     calls++;
     if (pread(control_fd, &offset, sizeof(offset), 0) != sizeof(offset)) _exit(92);
     int rc = syscall(SYS_gettimeofday, tv, tz);
-    if (!rc && tv) {
+    if (!rc) {
         int64_t us = (int64_t)tv->tv_sec * 1000000 + tv->tv_usec + offset;
         tv->tv_sec = us / 1000000;
         tv->tv_usec = us % 1000000;
